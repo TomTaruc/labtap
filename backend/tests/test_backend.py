@@ -326,3 +326,19 @@ def test_verify_rejects_terminal_command_errors(client: TestClient, auth_headers
     ).json()
     assert res["verified"] is False
     assert "command not found" in res["reason"].lower()
+
+
+def test_kali_terminal_with_last_login_and_sudo_prompt_not_login_screen(client: TestClient, auth_headers: dict[str, str]) -> None:
+    img = Image.new("RGB", (760, 260), color=(0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    font = ImageFont.load_default(size=24)
+    draw.text((20, 20), "Last login: Tue Dec 8 08:20:33 from 172.20.0.4", fill=(230, 230, 230), font=font)
+    draw.text((20, 70), "(labuser@kali) [~] $ sudo su", fill=(100, 240, 100), font=font)
+    draw.text((20, 120), "[sudo] password for labuser:", fill=(230, 230, 230), font=font)
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    res = client.post("/vision/analyze", headers=auth_headers, json={"image_base64": b64, "run_ocr": True}).json()
+    assert res["is_login_screen"] is False
+    assert res["screen_state"] == "terminal_active"

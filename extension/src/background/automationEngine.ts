@@ -690,6 +690,7 @@ export class AutomationEngine {
       availableVms: this.lab.availableVms,
       vmScreenState: this.screenState,
       hasNextPage: this.lab.hasNextPage,
+      checkYourWork: this.lab.checkYourWork,
     });
 
     // Replace unverified tasks for current page while keeping historical verified tasks from prior pages
@@ -872,6 +873,16 @@ export class AutomationEngine {
       return;
     }
 
+    if (task.requiredAction === "verify_lab_checks") {
+      const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+        type: "CLICK_VERIFY_BUTTON",
+      });
+      if (!res?.ok) throw new Error(res?.error || "Unable to click Skillable Verify button");
+      // Give Skillable's live backend evaluator time to check VMs and update checkboxes
+      await sleep(3500);
+      return;
+    }
+
     // 2. Guest Virtual Desktop Actions via Chrome DevTools Protocol (CDP)
     const surface = this.lab.desktopSurface;
     if (!surface.detected) {
@@ -1024,22 +1035,43 @@ export class AutomationEngine {
       const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.45, normY: 0.45 });
       await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
       await this.cdp.click(pt.x, pt.y);
-      await sleep(100);
+      await sleep(120);
       const value = task.inputValue || "";
-      if (value) {
+
+      // Prefer Skillable's native "Type" button on dark code blocks when present (avoids any RDP Shift/layout drift!)
+      let usedNativeTypeBtn = false;
+      if (task.nativeTypeButtonSelector) {
+        try {
+          const btnRes = await this.sendToTab<{ ok: boolean }>(this.boundTabId, {
+            type: "EXECUTE_DOM_CLICK",
+            selector: task.nativeTypeButtonSelector,
+          });
+          if (btnRes?.ok) {
+            usedNativeTypeBtn = true;
+            await sleep(350);
+          }
+        } catch {
+          usedNativeTypeBtn = false;
+        }
+      }
+
+      if (!usedNativeTypeBtn && value) {
         await this.cdp.typeText(value, 32);
+      }
+
+      if (value) {
         const isTerminalContext =
           task.requiredAction === "run_command" ||
           this.screenState === "terminal_active" ||
-          /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password/i.test(
+          /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password|passw0rd/i.test(
             `${this.lab.activeVm} ${task.originalInstruction} ${value}`
           );
         if (isTerminalContext) {
-          await sleep(90);
+          await sleep(110);
           await this.cdp.pressKey("Enter");
           // Give sudo / systemctl commands extra settle time so prompts/output appear cleanly
           if (/^(sudo|su|systemctl)\b/i.test(value.trim())) {
-            await sleep(750);
+            await sleep(850);
           }
         }
       }
@@ -1153,6 +1185,28 @@ export class AutomationEngine {
           ok,
           reason: ok ? `Entered observed value '${val}' into instruction textbox` : "Instruction textbox is still empty",
           evidence: `textboxValue=${val || "(empty)"}`,
+        };
+      }
+
+      case "dom_all_checks_passed": {
+        const cyw = afterLab.checkYourWork;
+        if (!cyw || cyw.total === 0) {
+          return {
+            ok: true,
+            reason: "Verify clicked; no unchecked requirements detected.",
+            evidence: "verify_clicked=true",
+          };
+        }
+        const ok = cyw.uncheckedLabels.length === 0 && cyw.passed >= cyw.total;
+        return {
+          ok,
+          reason: ok
+            ? `All ${cyw.passed}/${cyw.total} 'Check your work' requirements verified!`
+            : `${cyw.uncheckedLabels.length} of ${cyw.total} requirement(s) not yet verified: ${cyw.uncheckedLabels.join(" | ")}`,
+          evidence: `passed=${cyw.passed}/${cyw.total}`,
+          suggestedRecovery: ok
+            ? undefined
+            : `Complete remaining unmet checks before clicking Next: ${cyw.uncheckedLabels.join("; ")}`,
         };
       }
 

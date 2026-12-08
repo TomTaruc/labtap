@@ -189,6 +189,32 @@ function parsePageInfo(hasNextPage: boolean, hasPrevPage: boolean): { currentPag
   return { currentPage, totalPages };
 }
 
+export function findVisibleVerifyButton(): HTMLElement | null {
+  for (const doc of getDocumentCandidates()) {
+    const btns = Array.from(doc.querySelectorAll<HTMLElement>("button, [role='button'], input[type='button']"));
+    const found = btns.find((b) => {
+      if (!isElementTrulyVisible(b)) return false;
+      const txt = (b.textContent || (b as HTMLInputElement).value || b.getAttribute("aria-label") || "").trim();
+      return /^(?:verify|check\s+your\s+work|evaluate|score)$/i.test(txt);
+    });
+    if (found) return found;
+  }
+  return null;
+}
+
+function detectCheckYourWorkStatus(blocks: ReturnType<typeof extractInstructionBlocks>["blocks"]) {
+  const verifyBtn = findVisibleVerifyButton();
+  const verifyBoxes = blocks.filter((b) => b.isCheckbox && b.isVerifyCheckbox);
+  const passed = verifyBoxes.filter((b) => b.checked).length;
+  const uncheckedLabels = verifyBoxes.filter((b) => !b.checked).map((b) => b.text);
+  return {
+    hasVerifyButton: Boolean(verifyBtn),
+    total: verifyBoxes.length,
+    passed,
+    uncheckedLabels,
+  };
+}
+
 function detectRemainingTime(): { raw: string; minutes: number | null } {
   const explicit = queryVisibleText([
     "[data-labpilot='remaining-time']",
@@ -200,6 +226,8 @@ function detectRemainingTime(): { raw: string; minutes: number | null } {
   ]);
 
   let raw = explicit;
+  // Pass 1: ALWAYS prefer explicit "X Hr Y Min Remaining" / "52 Minutes Remaining" across all docs
+  // so timestamps like "Last login: 08:28:33" NEVER override the lab timer!
   if (!raw) {
     for (const doc of getDocumentCandidates()) {
       const bodyText = doc.body?.innerText || "";
@@ -210,7 +238,13 @@ function detectRemainingTime(): { raw: string; minutes: number | null } {
         raw = minRem[1].trim();
         break;
       }
-      const clock = bodyText.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
+    }
+  }
+  // Pass 2: fallback to HH:MM:SS only in the instructions/footer area (avoid VM terminal text)
+  if (!raw) {
+    for (const doc of getDocumentCandidates()) {
+      const footer = doc.querySelector("footer, .pane-footer, .right-header, .lab-timer");
+      const clock = (footer?.textContent || "").match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
       if (clock) {
         raw = clock[1];
         break;
@@ -356,6 +390,7 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
   const instructionsPaneVisible = instructionsPane ? isElementTrulyVisible(instructionsPane) : true;
 
   const { blocks, rawText } = extractInstructionBlocks();
+  const checkYourWork = detectCheckYourWorkStatus(blocks);
   const desktopSurface = detectDesktopSurface();
 
   return {
@@ -380,6 +415,7 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
     hasColorModeOption,
     instructionText: rawText,
     instructionBlocks: blocks,
+    checkYourWork,
     desktopSurface,
     capturedAt: new Date().toISOString(),
   };

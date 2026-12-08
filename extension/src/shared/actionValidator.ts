@@ -20,6 +20,7 @@ const ALLOWED_ACTIONS: ReadonlySet<ActionType> = new Set([
   "navigate_next",
   "navigate_prev",
   "check_task",
+  "verify_lab_checks",
   "fill_instruction_input",
   "wait",
   "pause_for_user",
@@ -96,7 +97,7 @@ export function validateActionProposal(
     proposal.targetCoords &&
     surface &&
     surface.detected &&
-    !["click_dom", "verify_dom", "navigate_next", "navigate_prev", "select_vm", "check_task", "fill_instruction_input"].includes(proposal.action)
+    !["click_dom", "verify_dom", "navigate_next", "navigate_prev", "select_vm", "check_task", "verify_lab_checks", "fill_instruction_input"].includes(proposal.action)
   ) {
     const minX = surface.viewportRect.x + surface.iframeOffsetX;
     const minY = surface.viewportRect.y + surface.iframeOffsetY;

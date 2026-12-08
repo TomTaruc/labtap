@@ -38,6 +38,7 @@ export type ActionType =
   | "navigate_next"
   | "navigate_prev"
   | "check_task"
+  | "verify_lab_checks"
   | "fill_instruction_input"
   | "wait"
   | "pause_for_user";
@@ -95,11 +96,20 @@ export interface DomInstructionBlock {
   isCode: boolean;
   isTypeText: boolean;
   isCheckbox: boolean;
+  isVerifyCheckbox?: boolean;
   isTextInput?: boolean;
   inputValue?: string;
   checked: boolean;
   selector?: string;
+  nativeTypeButtonSelector?: string;
   order: number;
+}
+
+export interface CheckYourWorkStatus {
+  hasVerifyButton: boolean;
+  total: number;
+  passed: number;
+  uncheckedLabels: string[];
 }
 
 export interface LabSnapshot {
@@ -124,6 +134,7 @@ export interface LabSnapshot {
   hasColorModeOption: boolean;
   instructionText: string;
   instructionBlocks: DomInstructionBlock[];
+  checkYourWork?: CheckYourWorkStatus;
   desktopSurface: DesktopSurfaceInfo;
   capturedAt: string;
 }
@@ -144,7 +155,9 @@ export interface ParsedStep {
   uiTargets: string[];
   prerequisites: number[];
   alreadyCompleted: boolean;
+  isVerifyCheckbox?: boolean;
   domSelector?: string;
+  nativeTypeButtonSelector?: string;
 }
 
 export interface ParsedInstructionPage {
@@ -176,6 +189,7 @@ export interface StructuredTask {
   requiresConfirmation: boolean;
   isOptional: boolean;
   domSelector?: string;
+  nativeTypeButtonSelector?: string;
   observedEvidence?: string;
 }
 

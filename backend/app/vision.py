@@ -103,6 +103,35 @@ class ComputerVisionEngine:
         lower_text = ocr_text.lower()
         compact_text = re.sub(r"\s+", "", lower_text)
 
+        # Detect active terminal FIRST so "Last login:" or "[sudo] password" NEVER triggers login_screen!
+        is_terminal = any(
+            kw in lower_text
+            for kw in (
+                "c:\\users\\",
+                "ps c:\\",
+                "powershell",
+                "command prompt",
+                "cmd.exe",
+                "root@",
+                "labuser@",
+                "@kali",
+                "student@",
+                "ubuntu@",
+                "last login:",
+                "[sudo] password",
+                "sorry, try again",
+                "/usr/share/doc",
+                "kali gnu/linux",
+                "you have new mail",
+                "command not found",
+                "bash",
+                "~$",
+                "~#",
+                "]$",
+                "]#",
+            )
+        )
+
         # 4. State classification
         is_loading = any(
             kw in lower_text
@@ -115,22 +144,27 @@ class ComputerVisionEngine:
                 "initializing",
                 "hyper-v connectivity",
             )
-        )
+        ) and not is_terminal
+
         is_login_screen = (
-            any(
+            not is_terminal
+            and any(
                 kw in lower_text or kw.replace(" ", "") in compact_text
                 for kw in (
                     "administrator",
                     "sign in",
-                    "password",
                     "enter password",
                     "other user",
                     "press ctrl+alt+del",
-                    "login:",
                 )
             )
-            and not any(kw in lower_text for kw in ("c:\\users\\", "root@", "powershell", "file explorer"))
+            and not any(kw in lower_text for kw in ("file explorer", "desktop ready", "start menu"))
         )
+        # Also detect bare Windows/Linux GUI login box showing "Password" with no terminal prompt
+        if not is_terminal and not is_login_screen and "password" in lower_text and not any(
+            kw in lower_text for kw in ("file explorer", "browser", "wazuh", "dashboard", "settings")
+        ):
+            is_login_screen = True
 
         # 5. Detect UI elements dynamically via OCR + OpenCV contours
         elements: list[DetectedElement] = []
@@ -202,10 +236,10 @@ class ComputerVisionEngine:
             screen_state = "black_screen"
         elif is_loading and not is_login_screen:
             screen_state = "loading"
+        elif is_terminal:
+            screen_state = "terminal_active"
         elif is_login_screen:
             screen_state = "login_screen"
-        elif any(kw in lower_text for kw in ("powershell", "command prompt", "cmd.exe", "bash", "terminal", "$ ", "c:\\")):
-            screen_state = "terminal_active"
         elif any(kw in lower_text for kw in ("file explorer", "this pc", "documents", "quick access")):
             screen_state = "file_explorer"
         elif any(kw in lower_text for kw in ("error", "failed", "access denied", "not recognized")):

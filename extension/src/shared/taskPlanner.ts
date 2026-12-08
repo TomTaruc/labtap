@@ -1,5 +1,6 @@
 import type {
   ActionProposal,
+  CheckYourWorkStatus,
   ParsedInstructionPage,
   ResourceVmInfo,
   StructuredTask,
@@ -17,8 +18,9 @@ export function planTasksLocally(params: {
   availableVms: ResourceVmInfo[];
   vmScreenState: string;
   hasNextPage?: boolean;
+  checkYourWork?: CheckYourWorkStatus;
 }): LocalPlanResult {
-  const { parsed, activeVm, availableVms, vmScreenState } = params;
+  const { parsed, activeVm, availableVms, vmScreenState, checkYourWork } = params;
   const hasNext = params.hasNextPage ?? parsed.pageNumber < parsed.totalPages;
   const tasks: StructuredTask[] = [];
   const warnings: string[] = [];
@@ -160,6 +162,7 @@ export function planTasksLocally(params: {
     }
   }
 
+  // Only prepend login_vm when screen is genuinely a login screen AND not already a Linux/Windows terminal!
   if (parsed.involvesVmInteraction && vmScreenState === "login_screen") {
     const loginId = `p${page}-login-${currentVm}`;
     tasks.push({
@@ -183,11 +186,13 @@ export function planTasksLocally(params: {
     prependedLoginVm = true;
   }
 
+  // Deduplicate: track exact commands already planned so a summary bullet + expanded hint code block don't run twice
+  const seenCommands = new Set<string>();
+
   for (const step of parsed.steps) {
-    // CRITICAL: Never turn pure explanatory / read-only prose paragraphs into executable VM tasks!
-    if (step.isExplanatoryOnly || step.alreadyCompleted || step.actionHint === "read") continue;
+    // CRITICAL: Never turn pure explanatory / read-only prose paragraphs or Check-Your-Work boxes into manual tasks!
+    if (step.isExplanatoryOnly || step.alreadyCompleted || step.actionHint === "read" || step.isVerifyCheckbox) continue;
     if (step.isOptional && !step.isQuestion) continue;
-    // Avoid duplicating navigate_next here (added cleanly once at the end when hasNext is true)
     if (step.actionHint === "navigate_next") continue;
     if (prependedLoginVm && step.actionHint === "login_vm") continue;
     if (prependedSelectVm && step.actionHint === "select_vm" && (!step.targetVm || step.targetVm.toLowerCase() === currentVm.toLowerCase())) {
@@ -204,6 +209,12 @@ export function planTasksLocally(params: {
     // Never schedule empty run_command or type_text tasks derived from explanatory prose
     if ((step.actionHint === "run_command" || step.actionHint === "type_text") && !inputValue) {
       continue;
+    }
+    // Skip duplicate back-to-back commands (e.g. inline `sudo su` chip followed immediately by hint `<pre>sudo su</pre>`)
+    if ((step.actionHint === "run_command" || step.actionHint === "type_text") && inputValue) {
+      const cmdKey = `${targetVm.toLowerCase()}::${inputValue.trim()}`;
+      if (seenCommands.has(cmdKey)) continue;
+      seenCommands.add(cmdKey);
     }
     const requiresConfirmation = step.isDestructive || step.isQuestion;
 
@@ -228,7 +239,7 @@ export function planTasksLocally(params: {
       inputValue,
       expectedResult:
         step.actionHint === "run_command"
-          ? "Command executes and output is visible in terminal"
+          ? "Command executes cleanly in terminal without errors"
           : step.actionHint === "open_app"
           ? `${step.requiredApplication || "Application"} opens on guest desktop`
           : step.actionHint === "check_task"
@@ -246,8 +257,33 @@ export function planTasksLocally(params: {
       requiresConfirmation,
       isOptional: step.isOptional,
       domSelector: step.domSelector,
+      nativeTypeButtonSelector: step.nativeTypeButtonSelector,
     });
     prevTaskId = taskId;
+  }
+
+  // If the page has Skillable's "Check your work" Verify button and unchecked checks remain,
+  // ALWAYS verify all lab checks pass BEFORE clicking Next!
+  if (checkYourWork?.hasVerifyButton && (checkYourWork.total === 0 || checkYourWork.passed < checkYourWork.total)) {
+    const verifyId = `p${page}-verify-checks`;
+    tasks.push({
+      taskId: verifyId,
+      instructionPage: page,
+      originalInstruction: `Click Verify under 'Check your work' and confirm all ${checkYourWork.total || "lab"} requirement checks pass before proceeding.`,
+      targetVm: "instructions_pane",
+      requiredApplication: "Skillable Check Your Work",
+      requiredAction: "verify_lab_checks",
+      targetElement: "Verify button",
+      expectedResult: "All 'Check your work' requirements are checked and verified",
+      verificationMethod: "dom_all_checks_passed",
+      dependencies: prevTaskId ? [prevTaskId] : [],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.97,
+      requiresConfirmation: false,
+      isOptional: false,
+    });
+    prevTaskId = verifyId;
   }
 
   if (hasNext && !tasks.some((t) => t.requiredAction === "navigate_next")) {

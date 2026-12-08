@@ -63,8 +63,8 @@ const VM_ACTION_KEYWORDS = [
   "type the password",
 ];
 
-const COMMAND_REGEX =
-  /(?:`([^`]+)`|"([^"]+)"|'([^']+)'|\b((?:ipconfig|ifconfig|ping|netstat|whoami|hostname|dir|ls|cd|cat|grep|pwd|mkdir|echo|chmod|chown|sudo|systemctl|Get-[A-Za-z0-9]+|Set-[A-Za-z0-9]+|New-[A-Za-z0-9]+|Test-[A-Za-z0-9]+)[^\n.;]*))/g;
+// Strictly extract explicit backticked or quoted commands/values — NEVER greedily swallow English prose sentences!
+const COMMAND_REGEX = /(?:`([^`]+)`|"([^"]{1,80})"|'([^']{1,80})')/g;
 
 const PATH_REGEX = /([A-Za-z]:\\[^\s,;\\"']+|\/(?:etc|var|home|opt|usr|tmp|root)\/[^\s,;\\"']+)/g;
 
@@ -102,6 +102,7 @@ function classifyAction(
   hasExtractedValue: boolean
 ): ActionType {
   if (blk.isTextInput) return "fill_instruction_input";
+  if (blk.isVerifyCheckbox) return "read";
   if (isExplanatory && !blk.isCheckbox) return "read";
   if (blk.isCheckbox) return "check_task";
   if (lower.includes("next") && (lower.includes("button") || lower.includes("page") || lower.includes("click next"))) {
@@ -258,11 +259,11 @@ export function parseInstructionsLocally(params: {
       COMMAND_REGEX.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = COMMAND_REGEX.exec(line)) !== null) {
-        const val = m[1] || m[2] || m[3] || m[4];
+        const val = m[1] || m[2] || m[3];
         if (val) {
           exactValues.push(val);
           if (
-            ["run", "execute", "type", "command", "terminal", "powershell", "prompt", "enter"].some((k) =>
+            ["run", "execute", "command", "terminal", "powershell", "prompt"].some((k) =>
               lower.includes(k)
             )
           ) {
@@ -307,7 +308,9 @@ export function parseInstructionsLocally(params: {
       uiTargets: extractUiTargets(line, lower),
       prerequisites: idx > 1 ? [idx - 1] : [],
       alreadyCompleted: blk.checked,
+      isVerifyCheckbox: blk.isVerifyCheckbox,
       domSelector: blk.selector,
+      nativeTypeButtonSelector: blk.nativeTypeButtonSelector,
     });
   }
 

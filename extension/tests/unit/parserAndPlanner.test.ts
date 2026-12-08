@@ -163,4 +163,63 @@ describe("Instruction parsing & task planning", () => {
     plain.textContent = "TypeCopysystemctl status wazuh-dashboard";
     expect(extractCleanCommandText(plain)).toBe("systemctl status wazuh-dashboard");
   });
+
+  it("never scrapes English prose after 'sudo', deduplicates commands, and gates Next behind Check Your Work Verify", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 2,
+      totalPages: 3,
+      activeVm: "KaliLinux",
+      availableVms: [{ name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true }],
+      blocks: [
+        {
+          tag: "li",
+          text: "In the Terminal window on KaliLinux, elevate to root by using sudo su and Passw0rd! as the password, and then reconfigure the Wazuh dashboard to listen on port 8088.",
+          isCode: false,
+          isTypeText: false,
+          isCheckbox: false,
+          checked: false,
+          order: 1,
+        },
+        { tag: "pre", text: "sudo su", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        { tag: "pre", text: "Passw0rd!", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 3 },
+        {
+          tag: "checkbox",
+          text: "Verify that you have enrolled Linux01 as an active Wazuh agent.",
+          isCode: false,
+          isTypeText: false,
+          isCheckbox: true,
+          isVerifyCheckbox: true,
+          checked: false,
+          order: 4,
+        },
+      ],
+    });
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "KaliLinux",
+      availableVms: [{ name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true }],
+      vmScreenState: "terminal_active",
+      hasNextPage: true,
+      checkYourWork: {
+        hasVerifyButton: true,
+        total: 4,
+        passed: 0,
+        uncheckedLabels: ["Verify that you have enrolled Linux01 as an active Wazuh agent."],
+      },
+    });
+
+    // Must never contain any prose-scraped sudo sentence or manual click on verify checkbox
+    expect(plan.tasks.some((t) => (t.inputValue || "").includes("as the password"))).toBe(false);
+    expect(plan.tasks.some((t) => t.requiredAction === "check_task")).toBe(false);
+    expect(plan.tasks.map((t) => t.requiredAction)).toEqual([
+      "run_command",
+      "run_command",
+      "verify_lab_checks",
+      "navigate_next",
+    ]);
+    expect(plan.tasks[0].inputValue).toBe("sudo su");
+    expect(plan.tasks[1].inputValue).toBe("Passw0rd!");
+    expect(plan.tasks[2].verificationMethod).toBe("dom_all_checks_passed");
+  });
 });

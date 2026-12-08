@@ -163,10 +163,42 @@ export function extractCleanCommandText(el: Element): string {
     .forEach((child) => child.remove());
 
   let text = (clone.textContent || "").replace(/\u00A0/g, " ").trim();
-  // Strip any residual Skillable inline button labels ("Type", "Copy", "TypeCopy", "Type text:")
-  text = text.replace(/^(?:Type\s*Copy|Copy\s*Type|Type\s+text\s*:?|Type|Copy)(?=[A-Za-z0-9./_~$#-])/i, "").trim();
+  // Strip any residual Skillable inline button labels ("Type", "Copy", "TypeCopy", "bash Type Copy")
+  text = text.replace(/^(?:(?:bash|sh|powershell|yaml|json|cmd)\s+)?(?:Type\s*Copy|Copy\s*Type|Type\s+text\s*:?|Type|Copy)(?=\s|[A-Za-z0-9./_~$#-])/i, "").trim();
   text = text.replace(/^(?:Type\s+Copy|Copy\s+Type)\s+/i, "").trim();
   return text;
+}
+
+function findNativeTypeButtonForCodeBlock(el: Element, counter: number): string | undefined {
+  // Check inside el, or in el's parent wrapper (Skillable places a header bar with Type/Copy above <pre>)
+  const containers = [el, el.parentElement, el.parentElement?.parentElement].filter(Boolean) as Element[];
+  for (const box of containers) {
+    // Avoid climbing too high to the whole pane
+    if ((box.textContent || "").length > 1500) break;
+    const btns = Array.from(box.querySelectorAll<HTMLElement>("button, [role='button'], a"));
+    const typeBtn = btns.find((b) => {
+      if (!isElementTrulyVisible(b)) return false;
+      const lbl = `${b.textContent || ""} ${b.getAttribute("aria-label") || ""} ${b.getAttribute("title") || ""}`.trim();
+      return /^(?:type|type\s+text)$/i.test(lbl) || /type\s*text/i.test(lbl);
+    });
+    if (typeBtn) {
+      const idAttr = `lp-tb-${counter}`;
+      typeBtn.setAttribute("data-labpilot-type-btn", idAttr);
+      return `[data-labpilot-type-btn='${idAttr}']`;
+    }
+  }
+  return undefined;
+}
+
+function isVerifySectionCheckbox(input: HTMLInputElement): boolean {
+  if (input.disabled || input.readOnly) return true;
+  const container = input.closest("section, div, form, fieldset");
+  const nearbyText = (container?.parentElement?.textContent || container?.textContent || "").toLowerCase();
+  if (nearbyText.includes("check your work")) return true;
+  if (input.closest("[class*='check' i], [class*='verify' i], [class*='activity' i], [class*='score' i]")) {
+    return true;
+  }
+  return false;
 }
 
 export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; rawText: string } {
@@ -180,6 +212,7 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
   const seen = new Set<string>();
   let order = 0;
   let inputCounter = 0;
+  let typeBtnCounter = 0;
 
   const elements = root.querySelectorAll(
     "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], .typeText, .type-text, span.copyable, input[type='checkbox'], input[type='text'], input:not([type]), textarea"
@@ -235,12 +268,14 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       if (seen.has(key)) continue;
       seen.add(key);
       order += 1;
+      const isVerifyBox = isVerifySectionCheckbox(input);
       blocks.push({
         tag: "checkbox",
         text,
         isCode: false,
         isTypeText: false,
         isCheckbox: true,
+        isVerifyCheckbox: isVerifyBox,
         checked: input.checked,
         selector: input.id
           ? `#${input.id}`
@@ -310,6 +345,12 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
     if (seen.has(key)) continue;
     seen.add(key);
 
+    let nativeTypeButtonSelector: string | undefined;
+    if (isCode) {
+      typeBtnCounter += 1;
+      nativeTypeButtonSelector = findNativeTypeButtonForCodeBlock(el, typeBtnCounter);
+    }
+
     order += 1;
     blocks.push({
       tag,
@@ -318,6 +359,7 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       isTypeText: false,
       isCheckbox: false,
       checked: false,
+      nativeTypeButtonSelector,
       order,
     });
     rawLines.push(text);

@@ -1,11 +1,12 @@
 import { clearCalibrationOverlay, showCalibrationOverlay } from "./calibrationOverlay";
 import { captureCanvasFrameIfAccessible, detectDesktopSurface } from "./desktopSurface";
-import { expandCollapsedHints, isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
+import { expandCollapsedHints, getDocumentCandidates, isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
 import {
   captureLabSnapshot,
   findVisibleNavButton,
   findVisibleSettingsClose,
   findVisibleSettingsGear,
+  findVisibleVerifyButton,
 } from "./labDetector";
 
 function clickElementSafely(
@@ -44,26 +45,38 @@ function clickElementSafely(
     }
   }
 
-  // 2. Explicit CSS selector fallback
+  // 2. Explicit CSS selector fallback across main doc & accessible iframes
   const parts = selectors
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
 
-  for (const sel of parts) {
-    try {
-      const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
-      const el = nodes.find((n) => isElementTrulyVisible(n)) || nodes[0];
-      if (el) {
-        el.scrollIntoView({ block: "nearest", inline: "nearest" });
-        el.click();
-        return { ok: true, matchedSelector: sel };
+  for (const doc of getDocumentCandidates()) {
+    for (const sel of parts) {
+      try {
+        const nodes = Array.from(doc.querySelectorAll<HTMLElement>(sel));
+        const el = nodes.find((n) => isElementTrulyVisible(n)) || nodes[0];
+        if (el) {
+          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          el.click();
+          return { ok: true, matchedSelector: sel };
+        }
+      } catch {
+        // Try next selector
       }
-    } catch {
-      // Try next selector
     }
   }
   return { ok: false, error: `No matching DOM element found for: ${semanticTarget || selectors}` };
+}
+
+function clickVerifyButton(): { ok: boolean; error?: string } {
+  const btn = findVisibleVerifyButton();
+  if (!btn) {
+    return { ok: false, error: "Skillable Verify button not found on current page." };
+  }
+  btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+  btn.click();
+  return { ok: true };
 }
 
 function findTabByLabel(labelRegex: RegExp): HTMLElement | null {
@@ -76,6 +89,21 @@ function findTabByLabel(labelRegex: RegExp): HTMLElement | null {
 }
 
 function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
+  // 1. Live Skillable inline VM switch chip directly inside the instructions (e.g. "[🖥] Linux01", "[🖥] WinSecVM")
+  for (const doc of getDocumentCandidates()) {
+    const inlineChips = Array.from(doc.querySelectorAll<HTMLElement>("button, a, [role='button'], span.machine, .select-machine"));
+    const chip = inlineChips.find((el) => {
+      if (!isElementTrulyVisible(el)) return false;
+      const txt = (el.textContent || "").replace(/[⌄▾▼▸►]+$/g, "").trim();
+      return txt.toLowerCase() === vmName.toLowerCase();
+    });
+    if (chip) {
+      chip.click();
+      return { ok: true };
+    }
+  }
+
+  // 2. Standard Resources tab VM switcher
   const resTab =
     document.querySelector<HTMLElement>("[data-labpilot='tab-resources'], .tab-resources, button[data-tab='resources']") ||
     findTabByLabel(/^resources$/i);
@@ -275,6 +303,10 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
 
       case "FILL_INSTRUCTION_INPUT":
         sendResponse(fillInstructionInput(String(message.selector || ""), String(message.value || "")));
+        return false;
+
+      case "CLICK_VERIFY_BUTTON":
+        sendResponse(clickVerifyButton());
         return false;
 
       case "HIGHLIGHT_TARGET": {
