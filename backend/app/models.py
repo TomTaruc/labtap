@@ -353,8 +353,8 @@ class AgentNextActionRequest(BaseModel):
 
 class AgentNextActionResponse(BaseModel):
     action: AgentActionKind
-    reasoning: str
-    target: str
+    reasoning: str = "Executing next required laboratory step."
+    target: str = "active_target"
     machine: str = "current_lab_vm"
     norm_x: float | None = Field(default=None, ge=0.0, le=1.0)
     norm_y: float | None = Field(default=None, ge=0.0, le=1.0)

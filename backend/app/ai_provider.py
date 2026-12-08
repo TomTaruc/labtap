@@ -396,6 +396,230 @@ class AiProviderManager:
             + "\n\nChoose the SINGLE smallest, safest, most accurate next action to progress this lab. Return ONLY JSON."
         )
 
+    def _is_password_block(self, text: str) -> bool:
+        t = text.strip()
+        if not t or " " in t or "\n" in t:
+            return False
+        return bool(re.match(r"^(?:Passw[0o]rd[!@#$%^&*0-9]*|P@ssw[0o]rd[!@#$%^&*0-9]*|Admin123[!@#$%^&*0-9]*|LabPass[!@#$%^&*0-9]*)$", t, re.IGNORECASE))
+
+    def _is_sudo_su_block(self, text: str) -> bool:
+        return bool(re.match(r"^(?:sudo\s+su|su\s*-?|sudo\s+-i)$", text.strip(), re.IGNORECASE))
+
+    def _decide_hybrid_deterministic_step(
+        self,
+        req: AgentNextActionRequest,
+        ocr_text: str,
+    ) -> AgentNextActionResponse | None:
+        """
+        High-precision hybrid state machine for deterministic terminal, textbox, and Check-Your-Work steps.
+        Eliminates small-model hallucinations (like typing Passw0rd! at a bash prompt before sudo su)
+        while delegating open-ended GUI/browser steps (e.g. Wazuh web UI) to the Multimodal Vision LLM.
+        """
+        ocr_lines = [ln.strip() for ln in ocr_text.splitlines() if ln.strip()]
+        tail_lines = ocr_lines[-5:]
+        tail_lower = "\n".join(tail_lines).lower()
+
+        is_terminal_visible = any(
+            k in tail_lower
+            for k in (
+                "@kali",
+                "labuser@",
+                "root@",
+                "student@",
+                "ubuntu@",
+                "[sudo] password",
+                "password for ",
+                "last login:",
+                "~]$",
+                "~#",
+                "]$",
+                "]#",
+                "ps c:\\",
+            )
+        )
+
+        awaiting_sudo_pwd = (
+            "[sudo] password" in tail_lower
+            or "password for " in tail_lower
+            or bool(re.search(r"password\s*:\s*$", tail_lower))
+        )
+        is_already_root = (
+            not awaiting_sudo_pwd
+            and ("root@" in tail_lower or bool(re.search(r"(?:^|\n)[^\n]*#\s*$", tail_lower)))
+        )
+
+        # Collect already-executed commands from recent history
+        executed_texts: set[str] = set()
+        ran_ip_discovery = False
+        ran_verify_after_last_action = False
+        if req.recent_history:
+            last_h = req.recent_history[-1]
+            ran_verify_after_last_action = last_h.action == "click_verify"
+        for h in req.recent_history:
+            if h.verified and h.input_value:
+                executed_texts.add(h.input_value.strip())
+                if re.search(r"\b(?:hostname\s+-I|ip\s+(?:-4\s+)?a(?:ddr)?|ipconfig)\b", h.input_value, re.IGNORECASE):
+                    ran_ip_discovery = True
+
+        # 1. IMMEDIATE: If terminal is actively prompting for [sudo] password right now, send the password block!
+        if awaiting_sudo_pwd:
+            pwd_blk = next(
+                (b for b in req.code_blocks if self._is_password_block(str(b.get("text", "")))),
+                None,
+            )
+            if pwd_blk:
+                pwd_text = str(pwd_blk["text"]).strip()
+                return AgentNextActionResponse(
+                    action=AgentActionKind.TYPE_GUEST,
+                    reasoning="Terminal is actively prompting for [sudo] password; entering lab-provided password to elevate to root.",
+                    target="sudo password prompt",
+                    machine=req.active_vm,
+                    text=pwd_text,
+                    press_enter=True,
+                    native_type_button_selector=pwd_blk.get("native_type_button_selector"),
+                    expected_result="Shell elevates to root (# prompt)",
+                    confidence=0.99,
+                    provider_used=f"hybrid-guard+{self.provider}",
+                    observed_ocr_tail="\n".join(tail_lines),
+                )
+
+        # 2. TERMINAL CODE BLOCKS: Execute ordered Skillable code blocks cleanly on active terminal
+        if is_terminal_visible and req.code_blocks:
+            for blk in req.code_blocks:
+                cmd = str(blk.get("text", "")).strip()
+                if not cmd or re.match(r"^\d{1,5}$", cmd):
+                    continue
+                if self._is_password_block(cmd):
+                    # NEVER type a password unless awaiting_sudo_pwd (handled in step 1 above)!
+                    continue
+                if self._is_sudo_su_block(cmd):
+                    if is_already_root:
+                        continue
+                    # Run sudo su NOW!
+                    return AgentNextActionResponse(
+                        action=AgentActionKind.TYPE_GUEST,
+                        reasoning="Terminal is a non-root user prompt; running `sudo su` first before entering password.",
+                        target="sudo su",
+                        machine=req.active_vm,
+                        text=cmd,
+                        press_enter=True,
+                        native_type_button_selector=blk.get("native_type_button_selector"),
+                        expected_result="[sudo] password prompt appears",
+                        confidence=0.99,
+                        provider_used=f"hybrid-guard+{self.provider}",
+                        observed_ocr_tail="\n".join(tail_lines),
+                    )
+                if cmd in executed_texts:
+                    continue
+                # Execute next unexecuted code block in exact order!
+                return AgentNextActionResponse(
+                    action=AgentActionKind.TYPE_GUEST,
+                    reasoning=f"Executing next required lab command on {req.active_vm}: {cmd[:60]}",
+                    target=cmd[:48],
+                    machine=req.active_vm,
+                    text=cmd,
+                    press_enter=True,
+                    native_type_button_selector=blk.get("native_type_button_selector"),
+                    expected_result="Command executes cleanly and returns to shell prompt",
+                    confidence=0.96,
+                    provider_used=f"hybrid-guard+{self.provider}",
+                    observed_ocr_tail="\n".join(tail_lines),
+                )
+
+        # 3. EMPTY INSTRUCTION TEXTBOXES (e.g., Wazuh manager's IPv4 address)
+        for box in req.text_inputs:
+            cur_val = str(box.get("current_value", "")).strip()
+            sel = box.get("selector")
+            prompt_l = str(box.get("prompt", "")).lower()
+            if cur_val or not sel:
+                continue
+            if re.search(r"ipv4|ip\s*address|manager.*address", prompt_l):
+                if is_terminal_visible and not ran_ip_discovery:
+                    return AgentNextActionResponse(
+                        action=AgentActionKind.TYPE_GUEST,
+                        reasoning="Instruction requires observing the VM's IPv4 address for the textbox; running `hostname -I` in terminal.",
+                        target="Discover IPv4 address",
+                        machine=req.active_vm,
+                        text="hostname -I",
+                        press_enter=True,
+                        expected_result="VM prints its real IPv4 address in terminal",
+                        confidence=0.97,
+                        provider_used=f"hybrid-guard+{self.provider}",
+                        observed_ocr_tail="\n".join(tail_lines),
+                    )
+                # Extract real IPv4 from bottom lines (skipping `Last login ... from 172.20.0.4` line!)
+                non_login_lines = [ln for ln in tail_lines if "last login" not in ln.lower()]
+                search_text = "\n".join(non_login_lines)
+                ips = re.findall(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", search_text)
+                valid_ips = [ip for ip in ips if not ip.startswith("127.") and not ip.startswith("255.") and ip != "0.0.0.0"]
+                if valid_ips:
+                    return AgentNextActionResponse(
+                        action=AgentActionKind.FILL_INSTRUCTION_INPUT,
+                        reasoning=f"Observed real VM IPv4 address '{valid_ips[-1]}' from terminal output; entering it into the instruction textbox.",
+                        target="IPv4 address textbox",
+                        machine="instructions_pane",
+                        dom_selector=str(sel),
+                        text=valid_ips[-1],
+                        expected_result=f"Instruction textbox contains {valid_ips[-1]}",
+                        confidence=0.98,
+                        provider_used=f"hybrid-guard+{self.provider}",
+                        observed_ocr_tail="\n".join(tail_lines),
+                    )
+
+        # 4. CHECK YOUR WORK GATE: if Verify button exists and checks are incomplete, click Verify (once per cycle)
+        cyw = req.check_your_work or {}
+        if cyw.get("has_verify_button") and int(cyw.get("total", 0)) > 0:
+            if int(cyw.get("passed", 0)) >= int(cyw.get("total", 0)) and req.has_next_page:
+                return AgentNextActionResponse(
+                    action=AgentActionKind.NAVIGATE_NEXT,
+                    reasoning=f"All {cyw.get('passed')}/{cyw.get('total')} 'Check your work' requirements verified! Proceeding to next page.",
+                    target="Next button",
+                    machine="instructions_pane",
+                    semantic_target="next-page",
+                    expected_result="Instructions pane advances to the next page",
+                    confidence=0.99,
+                    provider_used=f"hybrid-guard+{self.provider}",
+                    observed_ocr_tail="\n".join(tail_lines),
+                )
+            if is_terminal_visible and not ran_verify_after_last_action and len(executed_texts) > 0:
+                return AgentNextActionResponse(
+                    action=AgentActionKind.CLICK_VERIFY,
+                    reasoning="All visible terminal commands on this VM executed; clicking Skillable Verify to evaluate Check Your Work.",
+                    target="Verify button",
+                    machine="instructions_pane",
+                    expected_result="Check Your Work requirements are evaluated",
+                    confidence=0.95,
+                    provider_used=f"hybrid-guard+{self.provider}",
+                    observed_ocr_tail="\n".join(tail_lines),
+                )
+
+        # Otherwise delegate to Multimodal Vision LLM (GUI clicks, browsers, Wazuh dashboard, arbitrary apps!)
+        return None
+
+    def _normalize_llm_decision_dict(self, parsed: dict[str, Any], req: AgentNextActionRequest) -> dict[str, Any]:
+        """Auto-repairs minor missing fields from small local 3B models so Pydantic never crashes."""
+        out = dict(parsed)
+        raw_action = str(out.get("action", "")).strip().lower()
+        valid_actions = {a.value for a in AgentActionKind}
+        if raw_action not in valid_actions:
+            out["action"] = "wait"
+        if not out.get("reasoning"):
+            out["reasoning"] = f"Execute {out.get('action')} on {out.get('target') or req.active_vm}."
+        if not out.get("target"):
+            out["target"] = str(out.get("text") or out.get("vm_name") or req.active_vm)
+        if not out.get("machine"):
+            out["machine"] = req.active_vm
+        # Coerce string confidence or out-of-range values safely
+        try:
+            c = float(out.get("confidence", 0.85))
+            out["confidence"] = max(0.0, min(1.0, c))
+        except Exception:
+            out["confidence"] = 0.85
+        # Strip unexpected fields or bad types
+        if not isinstance(out.get("keys"), list):
+            out["keys"] = []
+        return out
+
     async def decide_next_action(
         self,
         req: AgentNextActionRequest,
@@ -407,6 +631,13 @@ class AiProviderManager:
                 f"Multimodal AI provider '{self.provider}' is not enabled or missing credentials. Configure it in LabPilot Settings."
             )
 
+        # Hybrid Phase 1: High-precision deterministic check for terminal sudo/commands/IPv4/Verify
+        # (instant 0.1s response + zero small-model hallucinations!)
+        hybrid_step = self._decide_hybrid_deterministic_step(req, ocr_text)
+        if hybrid_step is not None:
+            return hybrid_step
+
+        # Hybrid Phase 2: Multimodal Vision LLM for GUI / browser / Wazuh dashboard / arbitrary open-ended steps
         user_prompt = self._build_agent_user_prompt(req, ocr_text)
         raw_json_text = ""
 
@@ -524,7 +755,21 @@ class AiProviderManager:
             raw_json_text = body.get("message", {}).get("content", "") if is_chat else body.get("response", "")
 
         parsed = _extract_json_object(raw_json_text)
-        decision = AgentNextActionResponse.model_validate(parsed)
+        normalized = self._normalize_llm_decision_dict(parsed, req)
+        decision = AgentNextActionResponse.model_validate(normalized)
+
+        # Post-LLM safety guard: NEVER allow an LLM to type a sudo password into a normal bash prompt!
+        if (
+            decision.action == AgentActionKind.TYPE_GUEST
+            and decision.text
+            and self._is_password_block(decision.text)
+            and "[sudo] password" not in ocr_text.lower()
+            and "password:" not in ocr_text.lower()
+        ):
+            decision.action = AgentActionKind.TYPE_GUEST
+            decision.text = "sudo su"
+            decision.target = "sudo su"
+            decision.reasoning = "Safety guard prevented typing password before `sudo su`; running `sudo su` first."
 
         # Enforce hard safety gate: never allow navigate_next while Check Your Work has unchecked items!
         cyw = req.check_your_work or {}

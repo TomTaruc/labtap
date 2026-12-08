@@ -441,3 +441,61 @@ def test_agent_next_action_surface_crop_and_verify_safety_gate(
     ).json()
     assert oai_guard["ok"] is False
     assert "disabled" in oai_guard["message"].lower()
+
+
+def test_hybrid_agent_sequence_sudo_password_root_and_schema_repair(
+    client: TestClient, auth_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from app.models import AgentNextActionRequest
+
+    # Configure local Ollama provider
+    client.post(
+        "/ai/configure",
+        headers=auth_headers,
+        json={
+            "provider": "local_vision_http",
+            "model": "qwen2.5vl:3b",
+            "api_base": "http://127.0.0.1:11434/api/chat",
+            "timeout_seconds": 90,
+        },
+    )
+
+    ai_mgr = client.app.state.ai
+    base_blocks = [
+        {"order": 1, "text": "sudo su", "native_type_button_selector": "[data-labpilot-type-btn='lp-tb-1']"},
+        {"order": 2, "text": "Passw0rd!", "native_type_button_selector": "[data-labpilot-type-btn='lp-tb-2']"},
+        {"order": 3, "text": "systemctl restart wazuh-dashboard", "native_type_button_selector": "[data-labpilot-type-btn='lp-tb-3']"},
+    ]
+
+    # Step 1: On normal user prompt (labuser@kali $), MUST run `sudo su` — NEVER `Passw0rd!`
+    r1 = ai_mgr._decide_hybrid_deterministic_step(
+        AgentNextActionRequest(active_vm="KaliLinux", code_blocks=base_blocks),
+        "(labuser@kali)-[~] $",
+    )
+    assert r1 is not None
+    assert r1.text == "sudo su"
+
+    # Step 2: When `[sudo] password for labuser:` is visible, MUST enter `Passw0rd!`
+    r2 = ai_mgr._decide_hybrid_deterministic_step(
+        AgentNextActionRequest(active_vm="KaliLinux", code_blocks=base_blocks),
+        "(labuser@kali)-[~] $ sudo su\n[sudo] password for labuser:",
+    )
+    assert r2 is not None
+    assert r2.text == "Passw0rd!"
+
+    # Step 3: Once `root@kali #` is visible, MUST skip sudo su & Passw0rd! and run systemctl restart!
+    r3 = ai_mgr._decide_hybrid_deterministic_step(
+        AgentNextActionRequest(active_vm="KaliLinux", code_blocks=base_blocks),
+        "(root@kali)-[/home/labuser] #",
+    )
+    assert r3 is not None
+    assert r3.text == "systemctl restart wazuh-dashboard"
+
+    # Step 4: Schema auto-repair handles missing `reasoning` from small 3B models without crashing
+    repaired = ai_mgr._normalize_llm_decision_dict(
+        {"action": "click_guest", "target": "Deploy new agent"},
+        AgentNextActionRequest(active_vm="WinSecVM"),
+    )
+    assert repaired["reasoning"]
+    assert repaired["machine"] == "WinSecVM"
