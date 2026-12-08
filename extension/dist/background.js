@@ -1,6 +1,6 @@
 var ee = Object.defineProperty;
 var te = (n, e, t) => e in n ? ee(n, e, { enumerable: !0, configurable: !0, writable: !0, value: t }) : n[e] = t;
-var u = (n, e, t) => te(n, typeof e != "symbol" ? e + "" : e, t);
+var h = (n, e, t) => te(n, typeof e != "symbol" ? e + "" : e, t);
 const ie = /* @__PURE__ */ new Set([
   "read",
   "click",
@@ -21,6 +21,7 @@ const ie = /* @__PURE__ */ new Set([
   "navigate_next",
   "navigate_prev",
   "check_task",
+  "fill_instruction_input",
   "wait",
   "pause_for_user"
 ]), ne = [
@@ -44,21 +45,21 @@ function ae(n, e) {
   const t = [], i = [];
   let s = !!n.requiresConfirmation;
   ie.has(n.action) || t.push(`Unsupported action type: '${String(n.action)}'`), (!n.target || n.target.trim().length === 0) && t.push("Action target must be non-empty."), typeof n.confidence != "number" || Number.isNaN(n.confidence) || n.confidence < 0 || n.confidence > 1 ? t.push("Confidence must be a number between 0 and 1.") : n.confidence < 0.5 && (i.push(`Low confidence (${Math.round(n.confidence * 100)}%); confirmation required.`), s = !0);
-  const o = `${n.target} ${n.inputValue ?? ""} ${n.expectedResult} ${n.rationale}`;
-  for (const a of se)
-    if (a.test(o)) {
+  const a = `${n.target} ${n.inputValue ?? ""} ${n.expectedResult} ${n.rationale}`;
+  for (const o of se)
+    if (o.test(a)) {
       t.push("Action appears to target host OS or unauthorized browser surfaces outside the lab.");
       break;
     }
-  for (const a of ne)
-    if (a.test(o)) {
+  for (const o of ne)
+    if (o.test(a)) {
       s = !0, i.push("Potentially irreversible or assessed submission action detected; explicit confirmation required.");
       break;
     }
-  if (n.targetCoords && e && e.detected && !["click_dom", "verify_dom", "navigate_next", "navigate_prev", "select_vm", "check_task"].includes(n.action)) {
-    const a = e.viewportRect.x + e.iframeOffsetX, r = e.viewportRect.y + e.iframeOffsetY, d = a + e.viewportRect.width, l = r + e.viewportRect.height, { x: h, y: m } = n.targetCoords;
-    (h < a || h > d || m < r || m > l) && t.push(
-      `Target coordinates (${h}, ${m}) fall outside virtual desktop bounds [${a},${r}..${d},${l}].`
+  if (n.targetCoords && e && e.detected && !["click_dom", "verify_dom", "navigate_next", "navigate_prev", "select_vm", "check_task", "fill_instruction_input"].includes(n.action)) {
+    const o = e.viewportRect.x + e.iframeOffsetX, r = e.viewportRect.y + e.iframeOffsetY, d = o + e.viewportRect.width, l = r + e.viewportRect.height, { x: u, y: m } = n.targetCoords;
+    (u < o || u > d || m < r || m > l) && t.push(
+      `Target coordinates (${u}, ${m}) fall outside virtual desktop bounds [${o},${r}..${d},${l}].`
     );
   }
   return {
@@ -70,9 +71,9 @@ function ae(n, e) {
 }
 class oe {
   constructor(e = "http://127.0.0.1:8765", t = "") {
-    u(this, "baseUrl");
-    u(this, "token");
-    u(this, "activeControllers", /* @__PURE__ */ new Set());
+    h(this, "baseUrl");
+    h(this, "token");
+    h(this, "activeControllers", /* @__PURE__ */ new Set());
     this.baseUrl = e.replace(/\/+$/, ""), this.token = t;
   }
   configure(e, t) {
@@ -84,26 +85,26 @@ class oe {
     this.activeControllers.clear();
   }
   async request(e, t = {}) {
-    const { method: i = "GET", body: s, timeoutMs: o = 15e3, requireAuth: a = !0 } = t, r = new AbortController();
+    const { method: i = "GET", body: s, timeoutMs: a = 15e3, requireAuth: o = !0 } = t, r = new AbortController();
     this.activeControllers.add(r);
-    const d = setTimeout(() => r.abort(), o);
+    const d = setTimeout(() => r.abort(), a);
     try {
       const l = {
         "Content-Type": "application/json",
         "X-LabPilot-Extension-Version": "1.0.0"
       };
-      a && this.token && (l.Authorization = `Bearer ${this.token}`);
-      const h = await fetch(`${this.baseUrl}${e}`, {
+      o && this.token && (l.Authorization = `Bearer ${this.token}`);
+      const u = await fetch(`${this.baseUrl}${e}`, {
         method: i,
         headers: l,
         body: s !== void 0 ? JSON.stringify(s) : void 0,
         signal: r.signal
       });
-      if (!h.ok) {
-        const m = await h.text().catch(() => "");
-        throw new Error(`HTTP ${h.status}: ${m || h.statusText}`);
+      if (!u.ok) {
+        const m = await u.text().catch(() => "");
+        throw new Error(`HTTP ${u.status}: ${m || u.statusText}`);
       }
-      return await h.json();
+      return await u.json();
     } finally {
       clearTimeout(d), this.activeControllers.delete(r);
     }
@@ -116,11 +117,11 @@ class oe {
       let s = "local_deterministic";
       if (this.token)
         try {
-          const o = await this.request("/capabilities", {
+          const a = await this.request("/capabilities", {
             method: "GET",
             timeoutMs: 4e3
           });
-          (t = o.ai_provider) != null && t.provider && (s = o.ai_provider.provider);
+          (t = a.ai_provider) != null && t.provider && (s = a.ai_provider.provider);
         } catch {
         }
       return {
@@ -208,27 +209,27 @@ function re(n, e, t, i, s = !1) {
   if (e <= 0 || t <= 0)
     throw new Error("Invalid screenshot dimensions for coordinate mapping.");
   if (s) {
-    const m = i.viewportWidth > 0 ? i.viewportWidth / e : 1 / (i.devicePixelRatio || 1), T = i.viewportHeight > 0 ? i.viewportHeight / t : 1 / (i.devicePixelRatio || 1), A = n.x * m, c = n.y * T;
-    return M({ x: A, y: c }, i);
+    const m = i.viewportWidth > 0 ? i.viewportWidth / e : 1 / (i.devicePixelRatio || 1), S = i.viewportHeight > 0 ? i.viewportHeight / t : 1 / (i.devicePixelRatio || 1), v = n.x * m, c = n.y * S;
+    return M({ x: v, y: c }, i);
   }
-  const o = Math.max(0, Math.min(1, n.x / e)), a = Math.max(0, Math.min(1, n.y / t)), r = i.viewportRect.x + i.iframeOffsetX + i.letterbox.offsetX, d = i.viewportRect.y + i.iframeOffsetY + i.letterbox.offsetY, l = r + o * i.letterbox.contentWidth, h = d + a * i.letterbox.contentHeight;
-  return M({ x: l, y: h }, i);
+  const a = Math.max(0, Math.min(1, n.x / e)), o = Math.max(0, Math.min(1, n.y / t)), r = i.viewportRect.x + i.iframeOffsetX + i.letterbox.offsetX, d = i.viewportRect.y + i.iframeOffsetY + i.letterbox.offsetY, l = r + a * i.letterbox.contentWidth, u = d + o * i.letterbox.contentHeight;
+  return M({ x: l, y: u }, i);
 }
-function O(n, e, t) {
-  const i = Math.max(0, Math.min(1, n)), s = Math.max(0, Math.min(1, e)), o = t.viewportRect.x + t.iframeOffsetX + t.letterbox.offsetX, a = t.viewportRect.y + t.iframeOffsetY + t.letterbox.offsetY;
+function C(n, e, t) {
+  const i = Math.max(0, Math.min(1, n)), s = Math.max(0, Math.min(1, e)), a = t.viewportRect.x + t.iframeOffsetX + t.letterbox.offsetX, o = t.viewportRect.y + t.iframeOffsetY + t.letterbox.offsetY;
   return M(
     {
-      x: o + i * t.letterbox.contentWidth,
-      y: a + s * t.letterbox.contentHeight
+      x: a + i * t.letterbox.contentWidth,
+      y: o + s * t.letterbox.contentHeight
     },
     t
   );
 }
 function M(n, e) {
-  const t = e.viewportRect.x + e.iframeOffsetX + 1, i = e.viewportRect.y + e.iframeOffsetY + 1, s = e.viewportRect.x + e.iframeOffsetX + Math.max(1, e.viewportRect.width - 1), o = e.viewportRect.y + e.iframeOffsetY + Math.max(1, e.viewportRect.height - 1);
+  const t = e.viewportRect.x + e.iframeOffsetX + 1, i = e.viewportRect.y + e.iframeOffsetY + 1, s = e.viewportRect.x + e.iframeOffsetX + Math.max(1, e.viewportRect.width - 1), a = e.viewportRect.y + e.iframeOffsetY + Math.max(1, e.viewportRect.height - 1);
   return {
     x: Math.round(Math.max(t, Math.min(s, n.x)) * 100) / 100,
-    y: Math.round(Math.max(i, Math.min(o, n.y)) * 100) / 100
+    y: Math.round(Math.max(i, Math.min(a, n.y)) * 100) / 100
   };
 }
 function ce(n, e) {
@@ -244,7 +245,9 @@ const de = [
   "overview:",
   "in this lab",
   "this lab introduces",
-  "for more information"
+  "for more information",
+  "expand this hint",
+  "collapse this hint"
 ], le = [
   "end lab",
   "submit lab",
@@ -308,16 +311,16 @@ function pe(n) {
   return null;
 }
 function ge(n, e, t, i) {
-  return i && !e.isCheckbox ? "read" : e.isCheckbox ? "check_task" : n.includes("next") && (n.includes("button") || n.includes("page") || n.includes("click next")) ? "navigate_next" : n.includes("previous") && (n.includes("button") || n.includes("page")) ? "navigate_prev" : t && (n.includes("settings") || n.includes("gear")) ? "click_dom" : (n.includes("log in") || n.includes("login") || n.includes("sign in")) && n.includes("password") ? "login_vm" : n.includes("switch to") || n.includes("select the") || n.includes("resources tab") ? "select_vm" : e.isCode || n.includes("run ") || n.includes("execute ") || n.includes("command") ? "run_command" : e.isTypeText || n.includes("type ") || n.includes("enter ") || n.includes("input ") ? "type_text" : n.includes("double-click") || n.includes("double click") ? "double_click" : n.includes("right-click") || n.includes("right click") ? "right_click" : n.includes("open ") || n.includes("launch ") || n.includes("start ") ? "open_app" : n.includes("verify") || n.includes("observe") || n.includes("record") || n.includes("confirm") ? "inspect_result" : n.includes("click") || n.includes("select") || n.includes("press") ? "click" : "read";
+  return e.isTextInput ? "fill_instruction_input" : i && !e.isCheckbox ? "read" : e.isCheckbox ? "check_task" : n.includes("next") && (n.includes("button") || n.includes("page") || n.includes("click next")) ? "navigate_next" : n.includes("previous") && (n.includes("button") || n.includes("page")) ? "navigate_prev" : t && (n.includes("settings") || n.includes("gear")) ? "click_dom" : (n.includes("log in") || n.includes("login") || n.includes("sign in")) && n.includes("password") ? "login_vm" : n.includes("switch to") || n.includes("select the") || n.includes("resources tab") ? "select_vm" : e.isCode || n.includes("run ") || n.includes("execute ") || n.includes("command") ? "run_command" : e.isTypeText ? /^(sudo|su|cd|ls|cat|grep|sed|awk|nano|vi|vim|ip|ifconfig|ipconfig|hostname|systemctl|service|curl|wget|ping|chmod|chown|mkdir|rm|cp|mv|echo|apt|yum|dnf|whoami|pwd|netstat|ss|ps|journalctl|tail|head|find)\b/i.test(n.trim()) ? "run_command" : "type_text" : n.includes("type ") || n.includes("enter ") || n.includes("input ") ? "type_text" : n.includes("double-click") || n.includes("double click") ? "double_click" : n.includes("right-click") || n.includes("right click") ? "right_click" : n.includes("open ") || n.includes("launch ") || n.includes("start ") ? "open_app" : n.includes("verify") || n.includes("observe") || n.includes("record") || n.includes("confirm") ? "inspect_result" : n.includes("click") || n.includes("select") || n.includes("press") ? "click" : "read";
 }
 function me(n, e) {
   const t = [], i = /"([^"]{2,40})"|'([^']{2,40})'/g;
   let s;
   for (; (s = i.exec(n)) !== null; ) {
-    const a = s[1] || s[2];
-    a && !t.includes(a) && t.push(a);
+    const o = s[1] || s[2];
+    o && !t.includes(o) && t.push(o);
   }
-  const o = [
+  const a = [
     ["settings gear", "Settings gear"],
     ["start button", "Windows Start button"],
     ["start menu", "Start Menu"],
@@ -329,8 +332,8 @@ function me(n, e) {
     ["next button", "Next button"],
     ["password", "Password field"]
   ];
-  for (const [a, r] of o)
-    e.includes(a) && !t.includes(r) && t.push(r);
+  for (const [o, r] of a)
+    e.includes(o) && !t.includes(r) && t.push(r);
   return t;
 }
 function fe(n) {
@@ -346,65 +349,65 @@ function fe(n) {
 `), i = t.replace(
     /\b(?:without|do\s+not(?:\s+need\s+to)?|don't(?:\s+need\s+to)?|no\s+need\s+to|not\s+required\s+to)\s+[^.!?\n]*/gi,
     " "
-  ), s = i.toLowerCase(), o = ue.some((c) => c.test(t)), a = n.availableVms.map((c) => c.name), r = a.filter((c) => new RegExp(`\\b${G(c)}\\b`, "i").test(i)), d = he.some((c) => s.includes(c)), l = (d || r.length > 0) && !(o && !d && r.length === 0), h = [];
+  ), s = i.toLowerCase(), a = ue.some((c) => c.test(t)), o = n.availableVms.map((c) => c.name), r = o.filter((c) => new RegExp(`\\b${G(c)}\\b`, "i").test(i)), d = he.some((c) => s.includes(c)), l = (d || r.length > 0) && !(a && !d && r.length === 0), u = [];
   let m = 0;
   for (const c of e) {
     const g = c.text.trim();
     if (!g) continue;
     m += 1;
-    const b = g.toLowerCase(), _ = ["h1", "h2", "h3", "h4"].includes(c.tag.toLowerCase()) || de.some((f) => b.startsWith(f)) || g.length < 4, k = [
+    const y = g.toLowerCase(), A = ["h1", "h2", "h3", "h4"].includes(c.tag.toLowerCase()) || de.some((f) => y.startsWith(f)) || g.length < 4, k = [
       "optional",
       "if you wish",
       "if desired",
       "you may choose",
       "leave unchanged",
       "customize"
-    ].some((f) => b.includes(f)), I = g.includes("?") || ["record the", "what is the", "enter the observed", "note the output", "answer:"].some(
-      (f) => b.includes(f)
-    ), S = I || ["verify", "observe", "confirm", "check that", "notice that"].some((f) => b.includes(f)), j = le.some((f) => b.includes(f)), L = [], P = [];
+    ].some((f) => y.includes(f)), P = !c.isTextInput && (g.includes("?") || ["record the", "what is the", "enter the observed", "note the output", "answer:"].some(
+      (f) => y.includes(f)
+    )), T = P || ["verify", "observe", "confirm", "check that", "notice that"].some((f) => y.includes(f)), j = le.some((f) => y.includes(f)), N = [], I = [];
     if (c.isCode || c.isTypeText)
-      L.push(g), P.push(g);
+      N.push(g), I.push(g);
     else {
       $.lastIndex = 0;
       let f;
       for (; (f = $.exec(g)) !== null; ) {
-        const D = f[1] || f[2] || f[3] || f[4];
-        D && (P.push(D), ["run", "execute", "type", "command", "terminal", "powershell", "prompt", "enter"].some(
-          (J) => b.includes(J)
-        ) && L.push(D));
+        const O = f[1] || f[2] || f[3] || f[4];
+        O && (I.push(O), ["run", "execute", "type", "command", "terminal", "powershell", "prompt", "enter"].some(
+          (J) => y.includes(J)
+        ) && N.push(O));
       }
       for (U.lastIndex = 0; (f = U.exec(g)) !== null; )
-        f[1] && !P.includes(f[1]) && P.push(f[1]);
+        f[1] && !I.includes(f[1]) && I.push(f[1]);
     }
-    let N = a.find((f) => new RegExp(`\\b${G(f)}\\b`, "i").test(g)) ?? null;
-    !N && l && (N = r[0] ?? n.activeVm ?? null), h.push({
+    let D = o.find((f) => new RegExp(`\\b${G(f)}\\b`, "i").test(g)) ?? null;
+    !D && l && (D = r[0] ?? n.activeVm ?? null), u.push({
       stepIndex: m,
       originalInstruction: g,
       isOptional: k,
-      isQuestion: I,
-      requiresObservation: S,
-      isExplanatoryOnly: _ && !c.isCheckbox,
+      isQuestion: P,
+      requiresObservation: T,
+      isExplanatoryOnly: A && !c.isCheckbox,
       isDestructive: j,
-      targetVm: N,
-      requiredApplication: pe(b),
-      actionHint: ge(b, c, o, _),
-      exactValues: P,
-      commands: L,
-      uiTargets: me(g, b),
+      targetVm: D,
+      requiredApplication: pe(y),
+      actionHint: ge(y, c, a, A),
+      exactValues: I,
+      commands: N,
+      uiTargets: me(g, y),
       prerequisites: m > 1 ? [m - 1] : [],
       alreadyCompleted: c.checked,
       domSelector: c.selector
     });
   }
-  const T = h.filter((c) => !c.isExplanatoryOnly).length, A = o && !l ? `Page ${n.pageNumber}/${n.totalPages}: Instructions pane display settings (no VM login required)` : `Page ${n.pageNumber}/${n.totalPages}: ${T} actionable instruction step(s)`;
+  const S = u.filter((c) => !c.isExplanatoryOnly).length, v = a && !l ? `Page ${n.pageNumber}/${n.totalPages}: Instructions pane display settings (no VM login required)` : `Page ${n.pageNumber}/${n.totalPages}: ${S} actionable instruction step(s)`;
   return {
     pageNumber: n.pageNumber,
     totalPages: n.totalPages,
-    summary: A,
+    summary: v,
     involvesVmInteraction: l,
-    involvesPaneSettings: o,
+    involvesPaneSettings: a,
     requiredVms: r,
-    steps: h
+    steps: u
   };
 }
 const be = [
@@ -416,7 +419,7 @@ const be = [
   [/\bAIza[0-9A-Za-z\-_]{20,}\b/g, "[REDACTED_API_KEY]"],
   [/\blp_[0-9A-Za-z\-_]{20,}\b/g, "[REDACTED_LOCAL_TOKEN]"]
 ];
-function v(n, e = []) {
+function w(n, e = []) {
   if (!n) return n;
   let t = n;
   for (const [i, s] of be)
@@ -446,8 +449,8 @@ const ye = {
 };
 class V {
   constructor(e = "IDLE") {
-    u(this, "_state");
-    u(this, "_history", []);
+    h(this, "_state");
+    h(this, "_history", []);
     this._state = e;
   }
   get state() {
@@ -483,11 +486,11 @@ function we(n, e = Q) {
   return n >= e.maxAttempts;
 }
 function Se(n) {
-  var A;
-  const { parsed: e, activeVm: t, availableVms: i, vmScreenState: s } = n, o = n.hasNextPage ?? e.pageNumber < e.totalPages, a = [], r = [], d = e.pageNumber;
+  var v;
+  const { parsed: e, activeVm: t, availableVms: i, vmScreenState: s } = n, a = n.hasNextPage ?? e.pageNumber < e.totalPages, o = [], r = [], d = e.pageNumber;
   if (e.involvesPaneSettings && !e.involvesVmInteraction) {
-    const c = `p${d}-open-settings`, g = `p${d}-verify-display-options`, b = `p${d}-close-settings`, _ = `p${d}-next-page`;
-    return a.push({
+    const c = `p${d}-open-settings`, g = `p${d}-verify-display-options`, y = `p${d}-close-settings`, A = `p${d}-next-page`;
+    return o.push({
       taskId: c,
       instructionPage: d,
       originalInstruction: "Open the Settings dialog in the instructions pane.",
@@ -504,7 +507,7 @@ function Se(n) {
       requiresConfirmation: !1,
       isOptional: !1,
       domSelector: "[data-labpilot='settings-gear'], button[aria-label*='Settings' i], .settings-gear, #settingsBtn"
-    }), a.push({
+    }), o.push({
       taskId: g,
       instructionPage: d,
       originalInstruction: "Verify that text-size and color-mode options are visible; leave optional display settings unchanged.",
@@ -520,8 +523,8 @@ function Se(n) {
       confidence: 0.98,
       requiresConfirmation: !1,
       isOptional: !1
-    }), a.push({
-      taskId: b,
+    }), o.push({
+      taskId: y,
       instructionPage: d,
       originalInstruction: "Close the Settings dialog and verify the instructions pane is restored.",
       targetVm: "instructions_pane",
@@ -537,8 +540,8 @@ function Se(n) {
       requiresConfirmation: !1,
       isOptional: !1,
       domSelector: "[data-labpilot='settings-close'], .settings-dialog button[aria-label*='Close' i], #closeSettingsBtn"
-    }), o && a.push({
-      taskId: _,
+    }), a && o.push({
+      taskId: A,
       instructionPage: d,
       originalInstruction: `Click Next to proceed from page ${d} to page ${d + 1}.`,
       targetVm: "instructions_pane",
@@ -547,7 +550,7 @@ function Se(n) {
       targetElement: "Next button",
       expectedResult: `Page advances beyond page ${d}`,
       verificationMethod: "dom_page_incremented",
-      dependencies: [b],
+      dependencies: [y],
       status: "pending",
       retryCount: 0,
       confidence: 0.98,
@@ -557,20 +560,20 @@ function Se(n) {
     }), s === "login_screen" && r.push(
       "Administrator login screen is visible, but current instruction only targets the instructions pane; skipping VM login."
     ), {
-      tasks: a,
+      tasks: o,
       nextProposal: q(
-        a[0],
+        o[0],
         "Current instruction is about changing instructions pane display via Settings gear; VM login is not required."
       ),
       warnings: r
     };
   }
-  let l = null, h = t || ((A = i[0]) == null ? void 0 : A.name) || "current_lab_vm", m = !1, T = !1;
+  let l = null, u = t || ((v = i[0]) == null ? void 0 : v.name) || "current_lab_vm", m = !1, S = !1;
   if (e.involvesVmInteraction && e.requiredVms.length > 0) {
     const c = e.requiredVms[0];
-    if (c.toLowerCase() !== h.toLowerCase()) {
+    if (c.toLowerCase() !== u.toLowerCase()) {
       const g = `p${d}-select-vm-${c}`;
-      a.push({
+      o.push({
         taskId: g,
         instructionPage: d,
         originalInstruction: `Switch active virtual machine to ${c}.`,
@@ -587,16 +590,16 @@ function Se(n) {
         confidence: 0.94,
         requiresConfirmation: !1,
         isOptional: !1
-      }), l = g, h = c, m = !0;
+      }), l = g, u = c, m = !0;
     }
   }
   if (e.involvesVmInteraction && s === "login_screen") {
-    const c = `p${d}-login-${h}`;
-    a.push({
+    const c = `p${d}-login-${u}`;
+    o.push({
       taskId: c,
       instructionPage: d,
-      originalInstruction: `Sign in to ${h} using lab-supplied credentials.`,
-      targetVm: h,
+      originalInstruction: `Sign in to ${u} using lab-supplied credentials.`,
+      targetVm: u,
       requiredApplication: "Guest OS Login Screen",
       requiredAction: "login_vm",
       targetElement: "Password field",
@@ -608,37 +611,37 @@ function Se(n) {
       confidence: 0.9,
       requiresConfirmation: !1,
       isOptional: !1
-    }), l = c, T = !0;
+    }), l = c, S = !0;
   }
   for (const c of e.steps) {
-    if (c.isExplanatoryOnly || c.alreadyCompleted || c.actionHint === "read" || c.isOptional && !c.isQuestion || c.actionHint === "navigate_next" || T && c.actionHint === "login_vm" || m && c.actionHint === "select_vm" && (!c.targetVm || c.targetVm.toLowerCase() === h.toLowerCase()))
+    if (c.isExplanatoryOnly || c.alreadyCompleted || c.actionHint === "read" || c.isOptional && !c.isQuestion || c.actionHint === "navigate_next" || S && c.actionHint === "login_vm" || m && c.actionHint === "select_vm" && (!c.targetVm || c.targetVm.toLowerCase() === u.toLowerCase()))
       continue;
-    const g = `p${d}-s${c.stepIndex}`, b = c.targetVm || (e.involvesVmInteraction ? h : "instructions_pane"), _ = c.uiTargets[0] || c.requiredApplication || "active_window";
+    const g = `p${d}-s${c.stepIndex}`, y = c.targetVm || (e.involvesVmInteraction ? u : "instructions_pane"), A = c.uiTargets[0] || c.requiredApplication || "active_window";
     let k = c.commands[0] ?? c.exactValues[0];
     !k && c.actionHint === "open_app" && c.requiredApplication && (k = c.requiredApplication);
-    const I = c.isDestructive || c.isQuestion;
-    let S = "vision_visual_and_ocr";
-    c.actionHint === "select_vm" ? S = "dom_active_vm_matches" : c.actionHint === "login_vm" ? S = "vision_desktop_ready" : c.actionHint === "check_task" ? S = "dom_checkbox_checked" : c.actionHint === "inspect_result" && (S = "observation_check"), a.push({
+    const P = c.isDestructive || c.isQuestion;
+    let T = "vision_visual_and_ocr";
+    c.actionHint === "select_vm" ? T = "dom_active_vm_matches" : c.actionHint === "login_vm" ? T = "vision_desktop_ready" : c.actionHint === "check_task" ? T = "dom_checkbox_checked" : c.actionHint === "fill_instruction_input" ? T = "dom_input_filled" : c.actionHint === "inspect_result" && (T = "observation_check"), o.push({
       taskId: g,
       instructionPage: d,
       originalInstruction: c.originalInstruction,
-      targetVm: b,
-      requiredApplication: c.requiredApplication || (e.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
+      targetVm: c.actionHint === "fill_instruction_input" ? u : y,
+      requiredApplication: c.actionHint === "fill_instruction_input" ? "Terminal + Instructions Textbox" : c.requiredApplication || (e.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
       requiredAction: c.actionHint,
-      targetElement: _,
+      targetElement: c.actionHint === "fill_instruction_input" ? "Instruction textbox" : A,
       inputValue: k,
-      expectedResult: c.actionHint === "run_command" ? "Command executes and output is visible in terminal" : c.actionHint === "open_app" ? `${c.requiredApplication || "Application"} opens on guest desktop` : c.actionHint === "check_task" ? "Instruction checkbox is checked" : c.actionHint === "inspect_result" ? "Observed state recorded from lab environment" : "Expected UI state is visible",
-      verificationMethod: S,
+      expectedResult: c.actionHint === "run_command" ? "Command executes and output is visible in terminal" : c.actionHint === "open_app" ? `${c.requiredApplication || "Application"} opens on guest desktop` : c.actionHint === "check_task" ? "Instruction checkbox is checked" : c.actionHint === "fill_instruction_input" ? "Observed value from VM is entered into the instruction textbox" : c.actionHint === "inspect_result" ? "Observed state recorded from lab environment" : "Expected UI state is visible",
+      verificationMethod: T,
       dependencies: l ? [l] : [],
       status: "pending",
       retryCount: 0,
       confidence: c.isQuestion ? 0.78 : 0.9,
-      requiresConfirmation: I,
+      requiresConfirmation: P,
       isOptional: c.isOptional,
       domSelector: c.domSelector
     }), l = g;
   }
-  return o && !a.some((c) => c.requiredAction === "navigate_next") && a.push({
+  return a && !o.some((c) => c.requiredAction === "navigate_next") && o.push({
     taskId: `p${d}-next-page`,
     instructionPage: d,
     originalInstruction: "Click Next to proceed to the next instruction page.",
@@ -656,8 +659,8 @@ function Se(n) {
     isOptional: !1,
     domSelector: "[data-labpilot='next-page'], button.next-page, #nextPageBtn"
   }), {
-    tasks: a,
-    nextProposal: a[0] ? q(a[0], "Next verified planned step on current instruction page.") : null,
+    tasks: o,
+    nextProposal: o[0] ? q(o[0], "Next verified planned step on current instruction page.") : null,
     warnings: r
   };
 }
@@ -689,15 +692,15 @@ const K = {
   Shift: { key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 },
   Meta: { key: "Meta", code: "MetaLeft", windowsVirtualKeyCode: 91 }
 };
-function w(n) {
+function E(n) {
   return new Promise((e) => setTimeout(e, n));
 }
-class Ee {
+class Te {
   constructor() {
-    u(this, "attachedTabId", null);
-    u(this, "heldKeys", []);
-    u(this, "mousePressedAt", null);
-    u(this, "aborted", !1);
+    h(this, "attachedTabId", null);
+    h(this, "heldKeys", []);
+    h(this, "mousePressedAt", null);
+    h(this, "aborted", !1);
   }
   get isAttached() {
     return this.attachedTabId !== null;
@@ -758,9 +761,9 @@ class Ee {
     return this.sendRaw(this.attachedTabId, e, t);
   }
   sendRaw(e, t, i) {
-    return new Promise((s, o) => {
-      chrome.debugger.sendCommand({ tabId: e }, t, i, (a) => {
-        chrome.runtime.lastError ? o(new Error(chrome.runtime.lastError.message)) : s(a);
+    return new Promise((s, a) => {
+      chrome.debugger.sendCommand({ tabId: e }, t, i, (o) => {
+        chrome.runtime.lastError ? a(new Error(chrome.runtime.lastError.message)) : s(o);
       });
     });
   }
@@ -773,24 +776,24 @@ class Ee {
     });
   }
   async click(e, t, i = {}) {
-    const s = i.button ?? "left", o = i.clickCount ?? 1;
-    await this.moveMouse(e, t), await w(30);
-    for (let a = 1; a <= o; a++)
+    const s = i.button ?? "left", a = i.clickCount ?? 1;
+    await this.moveMouse(e, t), await E(30);
+    for (let o = 1; o <= a; o++)
       this.mousePressedAt = { x: e, y: t, button: s }, await this.send("Input.dispatchMouseEvent", {
         type: "mousePressed",
         x: e,
         y: t,
         button: s,
-        clickCount: a
-      }), await w(35), await this.send("Input.dispatchMouseEvent", {
+        clickCount: o
+      }), await E(35), await this.send("Input.dispatchMouseEvent", {
         type: "mouseReleased",
         x: e,
         y: t,
         button: s,
-        clickCount: a
-      }), this.mousePressedAt = null, a < o && await w(55);
+        clickCount: o
+      }), this.mousePressedAt = null, o < a && await E(55);
   }
-  async drag(e, t, i, s, o = 10) {
+  async drag(e, t, i, s, a = 10) {
     await this.moveMouse(e, t), this.mousePressedAt = { x: e, y: t, button: "left" }, await this.send("Input.dispatchMouseEvent", {
       type: "mousePressed",
       x: e,
@@ -798,15 +801,15 @@ class Ee {
       button: "left",
       clickCount: 1
     });
-    for (let a = 1; a <= o; a++) {
-      const r = e + (i - e) * a / o, d = t + (s - t) * a / o;
+    for (let o = 1; o <= a; o++) {
+      const r = e + (i - e) * o / a, d = t + (s - t) * o / a;
       await this.send("Input.dispatchMouseEvent", {
         type: "mouseMoved",
         x: r,
         y: d,
         button: "left",
         buttons: 1
-      }), await w(20);
+      }), await E(20);
     }
     await this.send("Input.dispatchMouseEvent", {
       type: "mouseReleased",
@@ -839,7 +842,7 @@ class Ee {
       key: t.key,
       code: t.code,
       windowsVirtualKeyCode: t.windowsVirtualKeyCode
-    }), await w(20), await this.send("Input.dispatchKeyEvent", {
+    }), await E(20), await this.send("Input.dispatchKeyEvent", {
       type: "keyUp",
       key: t.key,
       code: t.code,
@@ -859,7 +862,7 @@ class Ee {
         code: s.code,
         windowsVirtualKeyCode: s.windowsVirtualKeyCode,
         modifiers: i
-      }), await w(20);
+      }), await E(20);
     for (const s of [...t].reverse())
       await this.send("Input.dispatchKeyEvent", {
         type: "keyUp",
@@ -867,7 +870,7 @@ class Ee {
         code: s.code,
         windowsVirtualKeyCode: s.windowsVirtualKeyCode,
         modifiers: i
-      }), this.heldKeys = this.heldKeys.filter((o) => o !== s), await w(15);
+      }), this.heldKeys = this.heldKeys.filter((a) => a !== s), await E(15);
   }
   /**
    * Types text reliably into streamed remote desktops using character-by-character
@@ -882,13 +885,13 @@ class Ee {
         await this.pressKey("Enter");
         continue;
       }
-      const s = this.charToKeySpec(i), a = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(i) ? 8 : 0;
+      const s = this.charToKeySpec(i), o = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(i) ? 8 : 0;
       await this.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
         key: i,
         code: s.code,
         windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: a
+        modifiers: o
       }), await this.send("Input.dispatchKeyEvent", {
         type: "char",
         text: i,
@@ -896,14 +899,14 @@ class Ee {
         key: i,
         code: s.code,
         windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: a
+        modifiers: o
       }), await this.send("Input.dispatchKeyEvent", {
         type: "keyUp",
         key: i,
         code: s.code,
         windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: a
-      }), t > 0 && await w(t);
+        modifiers: o
+      }), t > 0 && await E(t);
     }
   }
   async captureScreenshotPng() {
@@ -920,7 +923,7 @@ class Ee {
       return { key: e, code: `Key${t}`, windowsVirtualKeyCode: i, text: e };
     if (i >= 48 && i <= 57)
       return { key: e, code: `Digit${e}`, windowsVirtualKeyCode: i, text: e };
-    const o = {
+    const a = {
       " ": ["Space", 32],
       "-": ["Minus", 189],
       _: ["Minus", 189],
@@ -955,22 +958,22 @@ class Ee {
       "(": ["Digit9", 57],
       ")": ["Digit0", 48]
     }[e];
-    return o ? { key: e, code: o[0], windowsVirtualKeyCode: o[1], text: e } : { key: e, code: "", windowsVirtualKeyCode: e.charCodeAt(0), text: e };
+    return a ? { key: e, code: a[0], windowsVirtualKeyCode: a[1], text: e } : { key: e, code: "", windowsVirtualKeyCode: e.charCodeAt(0), text: e };
   }
 }
 const H = 2;
-class Te {
+class Ee {
   constructor() {
-    u(this, "vms", /* @__PURE__ */ new Map());
+    h(this, "vms", /* @__PURE__ */ new Map());
   }
   syncFromResources(e, t) {
     for (const i of e) {
-      const s = i.name.toLowerCase(), o = this.vms.get(s);
+      const s = i.name.toLowerCase(), a = this.vms.get(s);
       this.vms.set(s, {
         ...i,
         isActive: i.name.toLowerCase() === t.toLowerCase() || i.isActive,
-        loginState: (o == null ? void 0 : o.loginState) ?? i.loginState ?? "unknown",
-        failedLoginAttempts: (o == null ? void 0 : o.failedLoginAttempts) ?? 0
+        loginState: (a == null ? void 0 : a.loginState) ?? i.loginState ?? "unknown",
+        failedLoginAttempts: (a == null ? void 0 : a.failedLoginAttempts) ?? 0
       });
     }
   }
@@ -1000,7 +1003,7 @@ class Te {
     } : { allowed: !0 } : { allowed: !0 };
   }
 }
-const C = "labpilot_checkpoint_v1", x = "labpilot_settings_v1", E = {
+const x = "labpilot_checkpoint_v1", R = "labpilot_settings_v1", _ = {
   backendUrl: "http://127.0.0.1:8765",
   backendToken: "",
   calibrationHighlightEnabled: !0,
@@ -1015,36 +1018,36 @@ const C = "labpilot_checkpoint_v1", x = "labpilot_settings_v1", E = {
     timeoutSeconds: 20
   }
 };
-function y(n) {
+function b(n) {
   return new Promise((e) => setTimeout(e, n));
 }
-class Ae {
+class _e {
   constructor(e) {
-    u(this, "fsm", new V("IDLE"));
-    u(this, "mode", "FULL_AUTOMATION");
-    u(this, "settings", { ...E, aiConfig: { ...E.aiConfig } });
-    u(this, "backend", new oe(E.backendUrl, E.backendToken));
-    u(this, "cdp", new Ee());
-    u(this, "vmManager", new Te());
-    u(this, "sessionId", null);
-    u(this, "boundTabId", null);
-    u(this, "lab", null);
-    u(this, "lastSurface", null);
-    u(this, "tasks", []);
-    u(this, "plannedPageSignature", null);
-    u(this, "currentTaskId", null);
-    u(this, "pendingProposal", null);
-    u(this, "pendingApprovalReason", null);
-    u(this, "screenState", "unknown");
-    u(this, "lastError", null);
-    u(this, "recommendedSolution", null);
-    u(this, "calibrationStatus", "uncalibrated");
-    u(this, "report", null);
-    u(this, "logs", []);
-    u(this, "pagesProcessed", /* @__PURE__ */ new Set());
-    u(this, "backendHealth", {
+    h(this, "fsm", new V("IDLE"));
+    h(this, "mode", "FULL_AUTOMATION");
+    h(this, "settings", { ..._, aiConfig: { ..._.aiConfig } });
+    h(this, "backend", new oe(_.backendUrl, _.backendToken));
+    h(this, "cdp", new Te());
+    h(this, "vmManager", new Ee());
+    h(this, "sessionId", null);
+    h(this, "boundTabId", null);
+    h(this, "lab", null);
+    h(this, "lastSurface", null);
+    h(this, "tasks", []);
+    h(this, "plannedPageSignature", null);
+    h(this, "currentTaskId", null);
+    h(this, "pendingProposal", null);
+    h(this, "pendingApprovalReason", null);
+    h(this, "screenState", "unknown");
+    h(this, "lastError", null);
+    h(this, "recommendedSolution", null);
+    h(this, "calibrationStatus", "uncalibrated");
+    h(this, "report", null);
+    h(this, "logs", []);
+    h(this, "pagesProcessed", /* @__PURE__ */ new Set());
+    h(this, "backendHealth", {
       connected: !1,
-      url: E.backendUrl,
+      url: _.backendUrl,
       version: null,
       ocrAvailable: !1,
       ocrEngine: "unavailable",
@@ -1053,26 +1056,26 @@ class Ae {
       lastCheckedAt: null,
       error: "Not checked yet"
     });
-    u(this, "stopRequested", !1);
-    u(this, "pauseRequested", !1);
-    u(this, "loopRunning", !1);
-    u(this, "approvalResolver", null);
-    u(this, "onSnapshotChanged");
+    h(this, "stopRequested", !1);
+    h(this, "pauseRequested", !1);
+    h(this, "loopRunning", !1);
+    h(this, "approvalResolver", null);
+    h(this, "onSnapshotChanged");
     this.onSnapshotChanged = e;
   }
   async hydrate() {
     try {
-      const e = await chrome.storage.local.get([x, C]);
-      if (e[x]) {
-        const t = e[x];
+      const e = await chrome.storage.local.get([R, x]);
+      if (e[R]) {
+        const t = e[R];
         this.settings = {
-          ...E,
+          ..._,
           ...t,
-          aiConfig: { ...E.aiConfig, ...t.aiConfig ?? {} }
+          aiConfig: { ..._.aiConfig, ...t.aiConfig ?? {} }
         }, this.backend.configure(this.settings.backendUrl, this.settings.backendToken);
       }
-      if (e[C]) {
-        const t = e[C];
+      if (e[x]) {
+        const t = e[x];
         t.mode && (this.mode = t.mode), Array.isArray(t.tasks) && (this.tasks = t.tasks), Array.isArray(t.logs) && (this.logs = t.logs.slice(-80)), Array.isArray(t.pagesProcessed) && (this.pagesProcessed = new Set(t.pagesProcessed)), t.sessionId && (this.sessionId = t.sessionId), t.state && ["ANALYZING", "PLANNING", "EXECUTING", "WAITING", "VERIFYING", "RETRYING"].includes(t.state) && (this.fsm = new V("PAUSED"), this.addLog("Service worker restored", "Session checkpoint", "info", "Resumed safely in PAUSED state after worker restart."));
       }
     } catch {
@@ -1090,7 +1093,7 @@ class Ae {
         ...this.settings.aiConfig,
         ...e.aiConfig ?? {}
       }
-    }, this.backend.configure(this.settings.backendUrl, this.settings.backendToken), await chrome.storage.local.set({ [x]: this.settings }).catch(() => {
+    }, this.backend.configure(this.settings.backendUrl, this.settings.backendToken), await chrome.storage.local.set({ [R]: this.settings }).catch(() => {
     }), await this.checkBackendHealth(), this.backendHealth.connected && this.settings.backendToken && await this.backend.configureAiProvider(this.settings.aiConfig).catch(() => {
     }), this.emitSnapshot(), this.getSettings();
   }
@@ -1113,7 +1116,11 @@ class Ae {
     };
   }
   setMode(e) {
-    this.mode = e, this.addLog("Mode changed", e, "info"), this.persistCheckpoint(), this.emitSnapshot();
+    if (this.mode = e, this.addLog("Mode changed", e, "info"), e === "FULL_AUTOMATION" && this.approvalResolver) {
+      const t = this.approvalResolver;
+      this.approvalResolver = null, this.pendingProposal = null, this.pendingApprovalReason = null, t(!0);
+    }
+    this.persistCheckpoint(), this.emitSnapshot();
   }
   getSnapshot() {
     return {
@@ -1169,7 +1176,7 @@ class Ae {
     if (!t || !this.boundTabId) return null;
     const i = t.desktopSurface;
     if (this.lastSurface = i, this.calibrationStatus = i.detected ? "calibrated" : "uncalibrated", i.detected && this.settings.calibrationHighlightEnabled) {
-      const s = O(0.5, 0.5, i);
+      const s = C(0.5, 0.5, i);
       await this.sendToTab(this.boundTabId, {
         type: "HIGHLIGHT_TARGET",
         x: s.x,
@@ -1205,7 +1212,7 @@ class Ae {
         });
         this.sessionId = s.session_id;
       } catch (s) {
-        this.sessionId = `local_${Date.now()}`, this.addLog("Backend session fallback", "Local engine", "warning", v(String(s)));
+        this.sessionId = `local_${Date.now()}`, this.addLog("Backend session fallback", "Local engine", "warning", w(String(s)));
       }
     else
       this.sessionId = `local_${Date.now()}`;
@@ -1259,23 +1266,23 @@ class Ae {
     }
   }
   generateReport() {
-    var o;
-    const e = this.tasks.filter((a) => a.status === "verified").length, t = this.tasks.filter((a) => a.status === "failed").length, i = this.tasks.filter((a) => a.status === "needs_review").length, s = this.tasks.filter((a) => a.status === "pending" || a.status === "in_progress").length;
+    var a;
+    const e = this.tasks.filter((o) => o.status === "verified").length, t = this.tasks.filter((o) => o.status === "failed").length, i = this.tasks.filter((o) => o.status === "needs_review").length, s = this.tasks.filter((o) => o.status === "pending" || o.status === "in_progress").length;
     return this.report = {
       generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      labTitle: ((o = this.lab) == null ? void 0 : o.labTitle) ?? "Unknown Laboratory",
-      pagesProcessed: Array.from(this.pagesProcessed).sort((a, r) => a - r),
+      labTitle: ((a = this.lab) == null ? void 0 : a.labTitle) ?? "Unknown Laboratory",
+      pagesProcessed: Array.from(this.pagesProcessed).sort((o, r) => o - r),
       verifiedCount: e,
       failedCount: t,
       needsReviewCount: i,
       remainingCount: s,
-      tasks: this.tasks.map((a) => ({
-        taskId: a.taskId,
-        page: a.instructionPage,
-        instruction: v(a.originalInstruction),
-        status: a.status,
-        evidence: a.observedEvidence ? v(a.observedEvidence) : void 0,
-        error: a.errorInfo ? v(a.errorInfo) : void 0
+      tasks: this.tasks.map((o) => ({
+        taskId: o.taskId,
+        page: o.instructionPage,
+        instruction: w(o.originalInstruction),
+        status: o.status,
+        evidence: o.observedEvidence ? w(o.observedEvidence) : void 0,
+        error: o.errorInfo ? w(o.errorInfo) : void 0
       }))
     }, this.emitSnapshot(), this.report;
   }
@@ -1294,12 +1301,12 @@ class Ae {
             break;
           }
           if (e.connectionStatus === "loading" || e.connectionStatus === "disconnected") {
-            this.safeTransition("WAITING", `Lab is ${e.connectionStatus}`), this.emitSnapshot(), await y(1500);
+            this.safeTransition("WAITING", `Lab is ${e.connectionStatus}`), this.emitSnapshot(), await b(1500);
             continue;
           }
-          (this.plannedPageSignature === e.pageSignature ? this.tasks.filter((o) => o.instructionPage === e.currentPage) : []).length === 0 && await this.analyzeAndPlanCurrentPage();
+          (this.plannedPageSignature === e.pageSignature ? this.tasks.filter((a) => a.instructionPage === e.currentPage) : []).length === 0 && await this.analyzeAndPlanCurrentPage();
           const i = this.tasks.find(
-            (o) => o.instructionPage === e.currentPage && o.status === "pending"
+            (a) => a.instructionPage === e.currentPage && a.status === "pending"
           );
           if (!i) {
             if (!e.hasNextPage && e.currentPage >= e.totalPages) {
@@ -1311,11 +1318,11 @@ class Ae {
           }
           if (!await this.executeAndVerifyTask(i, !1) || this.stopRequested || this.pauseRequested)
             break;
-          await y(250);
+          await b(250);
         }
       } catch (e) {
         if (!this.stopRequested) {
-          const t = v(e instanceof Error ? e.message : String(e));
+          const t = w(e instanceof Error ? e.message : String(e));
           this.lastError = t, this.recommendedSolution = "Inspect activity log, click Recalibrate Desktop, and Retry Failed Step.", this.safeTransition("FAILED", t), this.addLog("Execution error", "Engine loop", "failed", t);
         }
       } finally {
@@ -1324,21 +1331,29 @@ class Ae {
     }
   }
   async analyzeAndPlanCurrentPage() {
-    var o;
+    var a;
     if (!this.lab || !this.boundTabId) return;
     this.safeTransition("ANALYZING", `Analyzing page ${this.lab.currentPage}`), this.emitSnapshot();
+    try {
+      const o = await this.sendToTab(this.boundTabId, {
+        type: "EXPAND_INSTRUCTION_HINTS"
+      });
+      o != null && o.expanded && o.expanded > 0 && (await b(250), await this.refreshActiveLab(this.boundTabId), this.addLog("Expanded hints", `${o.expanded} hint panel(s)`, "info"));
+    } catch {
+    }
+    if (!this.lab) return;
     const e = await this.captureDesktopFrame();
     if (e && this.backendHealth.connected && this.settings.backendToken)
       try {
-        const a = await this.backend.analyzeVision({
+        const o = await this.backend.analyzeVision({
           image_base64: e.dataUrl,
-          os_hint: ((o = this.lab.availableVms.find((r) => {
+          os_hint: ((a = this.lab.availableVms.find((r) => {
             var d;
             return r.name === ((d = this.lab) == null ? void 0 : d.activeVm);
-          })) == null ? void 0 : o.osType) ?? "unknown",
+          })) == null ? void 0 : a.osType) ?? "unknown",
           run_ocr: !0
         });
-        this.screenState = a.screen_state, a.is_login_screen ? this.vmManager.updateLoginState(this.lab.activeVm, "login_screen") : (a.screen_state === "desktop_ready" || a.screen_state === "terminal_active") && this.vmManager.updateLoginState(this.lab.activeVm, "logged_in");
+        this.screenState = o.screen_state, o.is_login_screen ? this.vmManager.updateLoginState(this.lab.activeVm, "login_screen") : (o.screen_state === "desktop_ready" || o.screen_state === "terminal_active") && this.vmManager.updateLoginState(this.lab.activeVm, "logged_in");
       } catch {
       }
     this.safeTransition("PLANNING", `Planning page ${this.lab.currentPage}`);
@@ -1356,11 +1371,11 @@ class Ae {
       vmScreenState: this.screenState,
       hasNextPage: this.lab.hasNextPage
     }), s = this.tasks.filter(
-      (a) => a.status === "verified" && a.instructionPage !== this.lab.currentPage
+      (o) => o.status === "verified" && o.instructionPage !== this.lab.currentPage
     );
     this.tasks = [...s, ...i.tasks], this.plannedPageSignature = this.lab.pageSignature, this.pagesProcessed.add(this.lab.currentPage), this.pendingProposal = i.nextProposal;
-    for (const a of i.warnings)
-      this.addLog("Planner notice", `Page ${this.lab.currentPage}`, "info", a);
+    for (const o of i.warnings)
+      this.addLog("Planner notice", `Page ${this.lab.currentPage}`, "info", o);
     this.addLog(
       "Planned page",
       `Page ${this.lab.currentPage}/${this.lab.totalPages}`,
@@ -1382,33 +1397,33 @@ class Ae {
       if (this.pendingProposal = null, this.pendingApprovalReason = null, !r || this.stopRequested)
         return e.status = "pending", this.stopRequested || this.safeTransition("PAUSED", "Action not approved"), !1;
     }
-    const a = Math.max(1, this.settings.maxRetriesPerTask);
-    for (; e.retryCount < a && !this.stopRequested && !this.pauseRequested; ) {
+    const o = Math.max(1, this.settings.maxRetriesPerTask);
+    for (; e.retryCount < o && !this.stopRequested && !this.pauseRequested; ) {
       this.safeTransition("EXECUTING", e.targetElement), this.emitSnapshot();
       const r = await this.captureDesktopFrame(), d = this.lab.currentPage, l = this.lab.pageSignature;
       try {
         await this.performTaskAction(e, r);
       } catch (m) {
-        e.errorInfo = v(m instanceof Error ? m.message : String(m));
+        e.errorInfo = w(m instanceof Error ? m.message : String(m));
       }
       if (this.stopRequested) return !1;
-      this.safeTransition("WAITING", "Waiting for expected result"), this.emitSnapshot(), await y(350), this.safeTransition("VERIFYING", e.verificationMethod), this.emitSnapshot();
-      const h = await this.verifyTaskOutcome(e, r, d, l);
-      if (h.ok)
-        return e.status = "verified", e.errorInfo = void 0, e.observedEvidence = h.evidence, this.addLog(e.requiredAction, e.targetElement, "verified", h.evidence), !0;
-      if (e.retryCount += 1, e.errorInfo = h.reason, this.addLog(
-        `Retry ${e.retryCount}/${a}`,
+      this.safeTransition("WAITING", "Waiting for expected result"), this.emitSnapshot(), await b(350), this.safeTransition("VERIFYING", e.verificationMethod), this.emitSnapshot();
+      const u = await this.verifyTaskOutcome(e, r, d, l);
+      if (u.ok)
+        return e.status = "verified", e.errorInfo = void 0, e.observedEvidence = u.evidence, this.addLog(e.requiredAction, e.targetElement, "verified", u.evidence), !0;
+      if (e.retryCount += 1, e.errorInfo = u.reason, this.addLog(
+        `Retry ${e.retryCount}/${o}`,
         e.targetElement,
         "warning",
-        h.reason
-      ), we(e.retryCount, { maxAttempts: a }))
-        return e.status = "failed", this.lastError = `Failed after ${e.retryCount} attempts: ${h.reason}`, this.recommendedSolution = h.suggestedRecovery || "Verify the guest VM state manually, recalibrate desktop, and click Retry Failed Step.", this.safeTransition("NEEDS_USER_INPUT", "Max retries reached"), this.addLog(e.requiredAction, e.targetElement, "failed", this.lastError), !1;
-      this.safeTransition("RETRYING", `Backoff retry #${e.retryCount}`), this.emitSnapshot(), await y(ve(e.retryCount));
+        u.reason
+      ), we(e.retryCount, { maxAttempts: o }))
+        return e.status = "failed", this.lastError = `Failed after ${e.retryCount} attempts: ${u.reason}`, this.recommendedSolution = u.suggestedRecovery || "Verify the guest VM state manually, recalibrate desktop, and click Retry Failed Step.", this.safeTransition("NEEDS_USER_INPUT", "Max retries reached"), this.addLog(e.requiredAction, e.targetElement, "failed", this.lastError), !1;
+      this.safeTransition("RETRYING", `Backoff retry #${e.retryCount}`), this.emitSnapshot(), await b(ve(e.retryCount));
     }
     return !1;
   }
   async performTaskAction(e, t) {
-    var o, a;
+    var a, o;
     if (!this.boundTabId || !this.lab) throw new Error("No bound lab tab.");
     if (e.requiredAction === "click_dom" || e.requiredAction === "navigate_next" || e.requiredAction === "navigate_prev") {
       let r;
@@ -1450,18 +1465,18 @@ class Ae {
       if (!r.allowed)
         throw new Error(r.reason);
       const d = await this.resolveGuestTargetCoords("Password field", i, t, { normX: 0.48, normY: 0.54 });
-      await this.highlightIfEnabled(d.x, d.y, "Password field"), await this.cdp.click(d.x, d.y), await y(140);
+      await this.highlightIfEnabled(d.x, d.y, "Password field"), await this.cdp.click(d.x, d.y), await b(140);
       const l = await this.sendToTab(this.boundTabId, {
         type: "GET_TRANSIENT_CREDENTIAL",
         vmName: e.targetVm
       });
-      if ((o = l == null ? void 0 : l.credential) != null && o.hasTypeTextControl) {
-        await this.sendToTab(this.boundTabId, { type: "CLICK_TYPE_PASSWORD", vmName: e.targetVm }), await y(220), await this.cdp.pressKey("Enter");
+      if ((a = l == null ? void 0 : l.credential) != null && a.hasTypeTextControl) {
+        await this.sendToTab(this.boundTabId, { type: "CLICK_TYPE_PASSWORD", vmName: e.targetVm }), await b(220), await this.cdp.pressKey("Enter");
         return;
       }
-      if (!((a = l == null ? void 0 : l.credential) != null && a.password))
+      if (!((o = l == null ? void 0 : l.credential) != null && o.password))
         throw new Error("No lab-supplied password found in Resources tab. LabPilot never invents passwords.");
-      await this.cdp.typeText(l.credential.password, 28), await y(100), await this.cdp.pressKey("Enter");
+      await this.cdp.typeText(l.credential.password, 28), await b(100), await this.cdp.pressKey("Enter");
       return;
     }
     if (e.requiredAction === "open_app") {
@@ -1470,21 +1485,54 @@ class Ae {
         await this.highlightIfEnabled(r.x, r.y, e.targetElement), await this.cdp.click(r.x, r.y, { clickCount: 2 });
         return;
       }
-      const d = this.lab.availableVms.find((m) => m.name.toLowerCase() === e.targetVm.toLowerCase()), l = O(0.5, 0.5, i);
-      await this.highlightIfEnabled(l.x, l.y, `Launch ${e.requiredApplication}`), await this.cdp.click(l.x, l.y), await y(150);
-      const h = (e.inputValue || e.requiredApplication || e.targetElement || "").trim();
-      if ((d == null ? void 0 : d.osType) === "linux" && /terminal|bash/i.test(h)) {
+      const d = this.lab.availableVms.find((m) => m.name.toLowerCase() === e.targetVm.toLowerCase()), l = C(0.5, 0.5, i);
+      await this.highlightIfEnabled(l.x, l.y, `Launch ${e.requiredApplication}`), await this.cdp.click(l.x, l.y), await b(150);
+      const u = (e.inputValue || e.requiredApplication || e.targetElement || "").trim();
+      if ((d == null ? void 0 : d.osType) === "linux" && /terminal|bash/i.test(u)) {
         await this.cdp.pressKeyCombo(["Control", "Alt", "t"]);
         return;
       }
-      await this.cdp.pressKeyCombo(["Control", "Escape"]), await y(650), h && !/start\s*menu/i.test(h) && (await this.cdp.typeText(h, 30), await y(550), await this.cdp.pressKey("Enter"));
+      await this.cdp.pressKeyCombo(["Control", "Escape"]), await b(650), u && !/start\s*menu/i.test(u) && (await this.cdp.typeText(u, 30), await b(550), await this.cdp.pressKey("Enter"));
+      return;
+    }
+    if (e.requiredAction === "fill_instruction_input") {
+      if (!e.domSelector)
+        throw new Error("Instruction textbox selector not found.");
+      const r = e.originalInstruction.toLowerCase(), d = this.lab.availableVms.find((g) => g.name.toLowerCase() === e.targetVm.toLowerCase()), l = (d == null ? void 0 : d.osType) === "linux" || /kali|linux|ubuntu|centos/i.test(this.lab.activeVm);
+      let u = "";
+      if (/ipv4|ip\s*address|manager.*address/i.test(r) ? u = l ? "hostname -I" : "ipconfig" : /hostname|computer\s*name/i.test(r) ? u = "hostname" : /username|current\s*user|whoami/i.test(r) && (u = "whoami"), u) {
+        const g = C(0.45, 0.45, i);
+        await this.highlightIfEnabled(g.x, g.y, `Query terminal: ${u}`), await this.cdp.click(g.x, g.y), await b(120), await this.cdp.typeText(u, 25), await b(80), await this.cdp.pressKey("Enter"), await b(950);
+      }
+      if (!this.backendHealth.connected || !this.settings.backendToken)
+        throw new Error(
+          "Local CV/OCR backend is offline — start scripts\\start-backend.bat and set the token in Settings so LabPilot can read the terminal output and fill this textbox (LabPilot never fabricates answers)."
+        );
+      const m = await this.captureDesktopFrame();
+      if (!m)
+        throw new Error("Unable to capture guest desktop frame for OCR observation.");
+      const S = await this.backend.extractOcr(m.dataUrl), v = this.extractObservedAnswer(r, S.full_text);
+      if (!v)
+        throw new Error(
+          "Could not locate expected observed value in guest terminal OCR output. Check terminal output and enter value manually."
+        );
+      const c = await this.sendToTab(this.boundTabId, {
+        type: "FILL_INSTRUCTION_INPUT",
+        selector: e.domSelector,
+        value: v
+      });
+      if (!(c != null && c.ok))
+        throw new Error((c == null ? void 0 : c.error) || "Failed to fill instruction textbox.");
+      e.inputValue = v;
       return;
     }
     if (e.requiredAction === "run_command" || e.requiredAction === "type_text") {
-      const r = await this.resolveGuestTargetCoords(e.targetElement, i, t, { normX: 0.5, normY: 0.5 });
-      await this.highlightIfEnabled(r.x, r.y, e.targetElement), await this.cdp.click(r.x, r.y), await y(100);
+      const r = await this.resolveGuestTargetCoords(e.targetElement, i, t, { normX: 0.45, normY: 0.45 });
+      await this.highlightIfEnabled(r.x, r.y, e.targetElement), await this.cdp.click(r.x, r.y), await b(100);
       const d = e.inputValue || "";
-      d && (await this.cdp.typeText(d, 22), e.requiredAction === "run_command" && (await y(60), await this.cdp.pressKey("Enter")));
+      d && (await this.cdp.typeText(d, 24), (e.requiredAction === "run_command" || this.screenState === "terminal_active" || /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password/i.test(
+        `${this.lab.activeVm} ${e.originalInstruction} ${d}`
+      )) && (await b(70), await this.cdp.pressKey("Enter")));
       return;
     }
     if (e.requiredAction === "key_combo" && e.inputValue) {
@@ -1496,70 +1544,81 @@ class Ae {
     await this.highlightIfEnabled(s.x, s.y, e.targetElement), e.requiredAction === "double_click" ? await this.cdp.click(s.x, s.y, { clickCount: 2 }) : e.requiredAction === "right_click" ? await this.cdp.click(s.x, s.y, { button: "right" }) : await this.cdp.click(s.x, s.y);
   }
   async verifyTaskOutcome(e, t, i, s) {
+    var o;
     if (!this.boundTabId) return { ok: !1, reason: "No bound tab", evidence: "" };
-    const o = await this.refreshActiveLab(this.boundTabId);
-    if (!o) return { ok: !1, reason: "Could not read updated lab state", evidence: "" };
+    const a = await this.refreshActiveLab(this.boundTabId);
+    if (!a) return { ok: !1, reason: "Could not read updated lab state", evidence: "" };
     switch (e.verificationMethod) {
       case "observation_check":
         return {
           ok: !0,
           reason: "Observed current laboratory state",
-          evidence: `page=${o.currentPage}, screen=${this.screenState}`
+          evidence: `page=${a.currentPage}, screen=${this.screenState}`
         };
       case "dom_settings_dialog_open":
         return {
-          ok: o.settingsDialogOpen,
-          reason: o.settingsDialogOpen ? "Settings dialog opened" : "Settings dialog did not open",
-          evidence: `settingsDialogOpen=${o.settingsDialogOpen}`,
+          ok: a.settingsDialogOpen,
+          reason: a.settingsDialogOpen ? "Settings dialog opened" : "Settings dialog did not open",
+          evidence: `settingsDialogOpen=${a.settingsDialogOpen}`,
           suggestedRecovery: "Click the Settings gear icon in the instructions pane."
         };
       case "dom_display_options_visible": {
-        const a = o.hasTextSizeOption && o.hasColorModeOption;
+        const r = a.hasTextSizeOption && a.hasColorModeOption;
         return {
-          ok: a,
-          reason: a ? "Verified text-size and color-mode options visible (left unchanged)" : "Display options not both visible in Settings dialog",
-          evidence: `hasTextSizeOption=${o.hasTextSizeOption}, hasColorModeOption=${o.hasColorModeOption}`
+          ok: r,
+          reason: r ? "Verified text-size and color-mode options visible (left unchanged)" : "Display options not both visible in Settings dialog",
+          evidence: `hasTextSizeOption=${a.hasTextSizeOption}, hasColorModeOption=${a.hasColorModeOption}`
         };
       }
       case "dom_settings_dialog_closed": {
-        const a = !o.settingsDialogOpen && o.instructionsPaneVisible;
+        const r = !a.settingsDialogOpen && a.instructionsPaneVisible;
         return {
-          ok: a,
-          reason: a ? "Settings dialog closed and instructions pane restored" : "Settings dialog still open",
-          evidence: `settingsDialogOpen=${o.settingsDialogOpen}, instructionsPaneVisible=${o.instructionsPaneVisible}`
+          ok: r,
+          reason: r ? "Settings dialog closed and instructions pane restored" : "Settings dialog still open",
+          evidence: `settingsDialogOpen=${a.settingsDialogOpen}, instructionsPaneVisible=${a.instructionsPaneVisible}`
         };
       }
       case "dom_page_incremented": {
-        const a = !!(s && o.pageSignature !== s), r = o.currentPage > i || a;
+        const r = !!(s && a.pageSignature !== s), d = a.currentPage > i || r;
         return {
-          ok: r,
-          reason: r ? `Advanced to next instruction page (page ${o.currentPage}/${o.totalPages})` : `Instructions pane remained on page ${o.currentPage}`,
-          evidence: `page=${o.currentPage}/${o.totalPages}, contentChanged=${a}`
+          ok: d,
+          reason: d ? `Advanced to next instruction page (page ${a.currentPage}/${a.totalPages})` : `Instructions pane remained on page ${a.currentPage}`,
+          evidence: `page=${a.currentPage}/${a.totalPages}, contentChanged=${r}`
         };
       }
       case "dom_active_vm_matches": {
-        const a = o.activeVm.toLowerCase() === e.targetVm.toLowerCase();
+        const r = a.activeVm.toLowerCase() === e.targetVm.toLowerCase();
         return {
-          ok: a,
-          reason: a ? `Active VM is ${o.activeVm}` : `Active VM is ${o.activeVm}, expected ${e.targetVm}`,
-          evidence: `activeVm=${o.activeVm}`
+          ok: r,
+          reason: r ? `Active VM is ${a.activeVm}` : `Active VM is ${a.activeVm}, expected ${e.targetVm}`,
+          evidence: `activeVm=${a.activeVm}`
         };
       }
       case "dom_checkbox_checked": {
-        const a = o.instructionBlocks.find(
-          (d) => d.isCheckbox && d.text.toLowerCase().includes(e.originalInstruction.toLowerCase().slice(0, 20))
-        ), r = !!(a != null && a.checked);
+        const r = a.instructionBlocks.find(
+          (l) => l.isCheckbox && l.text.toLowerCase().includes(e.originalInstruction.toLowerCase().slice(0, 20))
+        ), d = !!(r != null && r.checked);
         return {
-          ok: r,
-          reason: r ? "Instruction checkbox confirmed checked" : "Checkbox did not become checked",
-          evidence: `checked=${r}`
+          ok: d,
+          reason: d ? "Instruction checkbox confirmed checked" : "Checkbox did not become checked",
+          evidence: `checked=${d}`
+        };
+      }
+      case "dom_input_filled": {
+        const r = a.instructionBlocks.find(
+          (u) => u.isTextInput && (!e.domSelector || u.selector === e.domSelector)
+        ), d = ((o = r == null ? void 0 : r.inputValue) == null ? void 0 : o.trim()) || "", l = d.length > 0;
+        return {
+          ok: l,
+          reason: l ? `Entered observed value '${d}' into instruction textbox` : "Instruction textbox is still empty",
+          evidence: `textboxValue=${d || "(empty)"}`
         };
       }
       default: {
-        const a = await this.captureDesktopFrame();
-        if (a && this.backendHealth.connected && this.settings.backendToken)
+        const r = await this.captureDesktopFrame();
+        if (r && this.backendHealth.connected && this.settings.backendToken)
           try {
-            const r = await this.backend.verifyTask({
+            const d = await this.backend.verifyTask({
               task: {
                 task_id: e.taskId,
                 instruction_page: e.instructionPage,
@@ -1573,22 +1632,22 @@ class Ae {
                 verification_method: e.verificationMethod
               },
               before_image_base64: t == null ? void 0 : t.dataUrl,
-              after_image_base64: a.dataUrl
+              after_image_base64: r.dataUrl
             });
-            return e.requiredAction === "login_vm" && (r.verified ? this.vmManager.updateLoginState(e.targetVm, "logged_in") : this.vmManager.recordFailedLogin(e.targetVm)), {
-              ok: r.verified,
-              reason: r.reason,
-              evidence: r.observed_evidence,
-              suggestedRecovery: r.suggested_recovery ?? void 0
+            return e.requiredAction === "login_vm" && (d.verified ? this.vmManager.updateLoginState(e.targetVm, "logged_in") : this.vmManager.recordFailedLogin(e.targetVm)), {
+              ok: d.verified,
+              reason: d.reason,
+              evidence: d.observed_evidence,
+              suggestedRecovery: d.suggested_recovery ?? void 0
             };
-          } catch (r) {
+          } catch (d) {
             return {
               ok: !1,
-              reason: `Backend verification error: ${v(String(r))}`,
+              reason: `Backend verification error: ${w(String(d))}`,
               evidence: ""
             };
           }
-        return t && a && t.dataUrl !== a.dataUrl ? {
+        return t && r && t.dataUrl !== r.dataUrl ? {
           ok: !0,
           reason: "Guest desktop visual frame updated (local pixel change check; start backend for full OCR verification).",
           evidence: "canvas_frame_changed=true"
@@ -1599,6 +1658,17 @@ class Ae {
         };
       }
     }
+  }
+  extractObservedAnswer(e, t) {
+    if (!t.trim()) return null;
+    if (/ipv4|ip\s*address|manager.*address/i.test(e)) {
+      const a = (t.match(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g) ?? []).filter(
+        (o) => !o.startsWith("127.") && !o.startsWith("255.") && !o.endsWith(".255") && o !== "0.0.0.0"
+      );
+      return a.length > 0 ? a[a.length - 1] : null;
+    }
+    const i = t.split(/\r?\n/).map((s) => s.trim()).filter((s) => s.length > 0 && !s.endsWith("$") && !s.endsWith("#") && !s.endsWith(">"));
+    return i.length > 0 ? i[i.length - 1] : null;
   }
   async tryResolveVisualTargetOnly(e, t, i) {
     if (i && this.backendHealth.connected && this.settings.backendToken)
@@ -1622,8 +1692,8 @@ class Ae {
     return null;
   }
   async resolveGuestTargetCoords(e, t, i, s) {
-    const o = await this.tryResolveVisualTargetOnly(e, t, i);
-    return o || O(s.normX, s.normY, t);
+    const a = await this.tryResolveVisualTargetOnly(e, t, i);
+    return a || C(s.normX, s.normY, t);
   }
   async highlightIfEnabled(e, t, i) {
     !this.settings.calibrationHighlightEnabled || !this.boundTabId || (await this.sendToTab(this.boundTabId, {
@@ -1633,18 +1703,18 @@ class Ae {
       label: i,
       durationMs: 700
     }).catch(() => {
-    }), await y(160));
+    }), await b(160));
   }
   async captureDesktopFrame() {
     var e, t, i, s;
     if (!this.boundTabId) return null;
     try {
-      const o = await this.sendToTab(this.boundTabId, { type: "CAPTURE_DESKTOP_CANVAS" });
-      if (o != null && o.ok && o.dataUrl)
+      const a = await this.sendToTab(this.boundTabId, { type: "CAPTURE_DESKTOP_CANVAS" });
+      if (a != null && a.ok && a.dataUrl)
         return {
-          dataUrl: o.dataUrl,
-          width: o.width ?? ((e = this.lab) == null ? void 0 : e.desktopSurface.intrinsicWidth) ?? 1,
-          height: o.height ?? ((t = this.lab) == null ? void 0 : t.desktopSurface.intrinsicHeight) ?? 1,
+          dataUrl: a.dataUrl,
+          width: a.width ?? ((e = this.lab) == null ? void 0 : e.desktopSurface.intrinsicWidth) ?? 1,
+          height: a.height ?? ((t = this.lab) == null ? void 0 : t.desktopSurface.intrinsicHeight) ?? 1,
           isFullTab: !1
         };
     } catch {
@@ -1693,8 +1763,8 @@ class Ae {
   }
   sendToTab(e, t) {
     return new Promise((i, s) => {
-      chrome.tabs.sendMessage(e, t, (o) => {
-        chrome.runtime.lastError ? s(new Error(chrome.runtime.lastError.message)) : i(o);
+      chrome.tabs.sendMessage(e, t, (a) => {
+        chrome.runtime.lastError ? s(new Error(chrome.runtime.lastError.message)) : i(a);
       });
     });
   }
@@ -1709,10 +1779,10 @@ class Ae {
     this.logs.push({
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      action: v(e),
-      target: v(t),
+      action: w(e),
+      target: w(t),
       verification: i,
-      detail: s ? v(s) : void 0
+      detail: s ? w(s) : void 0
     }), this.logs.length > 150 && (this.logs = this.logs.slice(-150));
   }
   persistCheckpoint() {
@@ -1725,7 +1795,7 @@ class Ae {
       pagesProcessed: Array.from(this.pagesProcessed),
       updatedAt: (/* @__PURE__ */ new Date()).toISOString()
     };
-    chrome.storage.local.set({ [C]: e }).catch(() => {
+    chrome.storage.local.set({ [x]: e }).catch(() => {
     });
   }
   emitSnapshot() {
@@ -1733,24 +1803,24 @@ class Ae {
     (e = this.onSnapshotChanged) == null || e.call(this, this.getSnapshot());
   }
 }
-function _e(n) {
+function Ae(n) {
   chrome.runtime.sendMessage({ type: "ENGINE_SNAPSHOT", snapshot: n }).catch(() => {
   });
 }
-const p = new Ae(_e), ke = p.hydrate();
-var R, Y;
-(Y = (R = chrome.sidePanel) == null ? void 0 : R.setPanelBehavior) == null || Y.call(R, { openPanelOnActionClick: !0 }).catch(() => {
+const p = new _e(Ae), ke = p.hydrate();
+var L, B;
+(B = (L = chrome.sidePanel) == null ? void 0 : L.setPanelBehavior) == null || B.call(L, { openPanelOnActionClick: !0 }).catch(() => {
 });
 chrome.runtime.onInstalled.addListener(() => {
   var n, e;
   (e = (n = chrome.alarms) == null ? void 0 : n.create) == null || e.call(n, "labpilot_health_check", { periodInMinutes: 1 });
 });
-var B, z;
-(z = (B = chrome.alarms) == null ? void 0 : B.onAlarm) == null || z.addListener((n) => {
+var Y, F;
+(F = (Y = chrome.alarms) == null ? void 0 : Y.onAlarm) == null || F.addListener((n) => {
   n.name === "labpilot_health_check" && p.checkBackendHealth();
 });
-var F, X;
-(X = (F = chrome.commands) == null ? void 0 : F.onCommand) == null || X.addListener((n) => {
+var z, W;
+(W = (z = chrome.commands) == null ? void 0 : z.onCommand) == null || W.addListener((n) => {
   var e, t;
   n === "emergency-stop" && (p.stop("Emergency stop keyboard shortcut triggered", !0), (t = (e = chrome.notifications) == null ? void 0 : e.create) == null || t.call(e, "labpilot_emergency_stop", {
     type: "basic",
@@ -1759,8 +1829,8 @@ var F, X;
     message: "Automation halted, inputs released, and debugger detached safely."
   }));
 });
-var W, Z;
-(Z = (W = chrome.debugger) == null ? void 0 : W.onDetach) == null || Z.addListener((n, e) => {
+var X, Z;
+(Z = (X = chrome.debugger) == null ? void 0 : X.onDetach) == null || Z.addListener((n, e) => {
   typeof n.tabId == "number" && p.handleDebuggerDetached(n.tabId, e);
 });
 chrome.runtime.onMessage.addListener((n, e, t) => ((async () => {

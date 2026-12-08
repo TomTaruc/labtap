@@ -182,6 +182,13 @@ export class AutomationEngine {
   setMode(mode: AutomationMode): void {
     this.mode = mode;
     this.addLog("Mode changed", mode, "info");
+    if (mode === "FULL_AUTOMATION" && this.approvalResolver) {
+      const fn = this.approvalResolver;
+      this.approvalResolver = null;
+      this.pendingProposal = null;
+      this.pendingApprovalReason = null;
+      fn(true);
+    }
     this.persistCheckpoint();
     this.emitSnapshot();
   }
@@ -632,6 +639,21 @@ export class AutomationEngine {
     this.safeTransition("ANALYZING", `Analyzing page ${this.lab.currentPage}`);
     this.emitSnapshot();
 
+    // Auto-expand collapsed Skillable hint panels ("Expand this hint for guidance...") to read exact commands
+    try {
+      const exp = await this.sendToTab<{ ok: boolean; expanded?: number }>(this.boundTabId, {
+        type: "EXPAND_INSTRUCTION_HINTS",
+      });
+      if (exp?.expanded && exp.expanded > 0) {
+        await sleep(250);
+        await this.refreshActiveLab(this.boundTabId);
+        this.addLog("Expanded hints", `${exp.expanded} hint panel(s)`, "info");
+      }
+    } catch {
+      // Non-fatal
+    }
+    if (!this.lab) return;
+
     // Inspect guest desktop frame via canvas capture (fast) or CDP screenshot
     const frame = await this.captureDesktopFrame();
     if (frame && this.backendHealth.connected && this.settings.backendToken) {
@@ -930,17 +952,82 @@ export class AutomationEngine {
       return;
     }
 
+    if (task.requiredAction === "fill_instruction_input") {
+      if (!task.domSelector) {
+        throw new Error("Instruction textbox selector not found.");
+      }
+      const promptLower = task.originalInstruction.toLowerCase();
+      const vmInfo = this.lab.availableVms.find((v) => v.name.toLowerCase() === task.targetVm.toLowerCase());
+      const isLinux = vmInfo?.osType === "linux" || /kali|linux|ubuntu|centos/i.test(this.lab.activeVm);
+
+      // Determine safe discovery command to observe real value inside guest terminal
+      let discoveryCmd = "";
+      if (/ipv4|ip\s*address|manager.*address/i.test(promptLower)) {
+        discoveryCmd = isLinux ? "hostname -I" : "ipconfig";
+      } else if (/hostname|computer\s*name/i.test(promptLower)) {
+        discoveryCmd = "hostname";
+      } else if (/username|current\s*user|whoami/i.test(promptLower)) {
+        discoveryCmd = "whoami";
+      }
+
+      if (discoveryCmd) {
+        const focusPt = mapNormalizedGuestPointToCdpViewport(0.45, 0.45, surface);
+        await this.highlightIfEnabled(focusPt.x, focusPt.y, `Query terminal: ${discoveryCmd}`);
+        await this.cdp.click(focusPt.x, focusPt.y);
+        await sleep(120);
+        await this.cdp.typeText(discoveryCmd, 25);
+        await sleep(80);
+        await this.cdp.pressKey("Enter");
+        await sleep(950);
+      }
+
+      if (!this.backendHealth.connected || !this.settings.backendToken) {
+        throw new Error(
+          "Local CV/OCR backend is offline — start scripts\\start-backend.bat and set the token in Settings so LabPilot can read the terminal output and fill this textbox (LabPilot never fabricates answers)."
+        );
+      }
+
+      const freshFrame = await this.captureDesktopFrame();
+      if (!freshFrame) {
+        throw new Error("Unable to capture guest desktop frame for OCR observation.");
+      }
+      const ocr = await this.backend.extractOcr(freshFrame.dataUrl);
+      const observedValue = this.extractObservedAnswer(promptLower, ocr.full_text);
+      if (!observedValue) {
+        throw new Error(
+          `Could not locate expected observed value in guest terminal OCR output. Check terminal output and enter value manually.`
+        );
+      }
+
+      const fillRes = await this.sendToTab<{ ok: boolean; value?: string; error?: string }>(this.boundTabId, {
+        type: "FILL_INSTRUCTION_INPUT",
+        selector: task.domSelector,
+        value: observedValue,
+      });
+      if (!fillRes?.ok) {
+        throw new Error(fillRes?.error || "Failed to fill instruction textbox.");
+      }
+      task.inputValue = observedValue;
+      return;
+    }
+
     if (task.requiredAction === "run_command" || task.requiredAction === "type_text") {
       // Focus active terminal/input area on guest canvas
-      const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.5, normY: 0.5 });
+      const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.45, normY: 0.45 });
       await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
       await this.cdp.click(pt.x, pt.y);
       await sleep(100);
       const value = task.inputValue || "";
       if (value) {
-        await this.cdp.typeText(value, 22);
-        if (task.requiredAction === "run_command") {
-          await sleep(60);
+        await this.cdp.typeText(value, 24);
+        const isTerminalContext =
+          task.requiredAction === "run_command" ||
+          this.screenState === "terminal_active" ||
+          /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password/i.test(
+            `${this.lab.activeVm} ${task.originalInstruction} ${value}`
+          );
+        if (isTerminalContext) {
+          await sleep(70);
           await this.cdp.pressKey("Enter");
         }
       }
@@ -1044,6 +1131,19 @@ export class AutomationEngine {
         };
       }
 
+      case "dom_input_filled": {
+        const match = afterLab.instructionBlocks.find(
+          (b) => b.isTextInput && (!task.domSelector || b.selector === task.domSelector)
+        );
+        const val = match?.inputValue?.trim() || "";
+        const ok = val.length > 0;
+        return {
+          ok,
+          reason: ok ? `Entered observed value '${val}' into instruction textbox` : "Instruction textbox is still empty",
+          evidence: `textboxValue=${val || "(empty)"}`,
+        };
+      }
+
       default: {
         // Guest VM visual + OCR verification via local backend
         const afterFrame = await this.captureDesktopFrame();
@@ -1103,6 +1203,26 @@ export class AutomationEngine {
         };
       }
     }
+  }
+
+  private extractObservedAnswer(promptLower: string, ocrText: string): string | null {
+    if (!ocrText.trim()) return null;
+    if (/ipv4|ip\s*address|manager.*address/i.test(promptLower)) {
+      const matches = ocrText.match(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g) ?? [];
+      // Filter out loopback / broadcast / netmask values and pick the most recent observed host IPv4
+      const validIps = matches.filter(
+        (ip) => !ip.startsWith("127.") && !ip.startsWith("255.") && !ip.endsWith(".255") && ip !== "0.0.0.0"
+      );
+      if (validIps.length > 0) {
+        return validIps[validIps.length - 1];
+      }
+      return null;
+    }
+    const lines = ocrText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.endsWith("$") && !l.endsWith("#") && !l.endsWith(">"));
+    return lines.length > 0 ? lines[lines.length - 1] : null;
   }
 
   private async tryResolveVisualTargetOnly(

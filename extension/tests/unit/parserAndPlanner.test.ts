@@ -101,4 +101,46 @@ describe("Instruction parsing & task planning", () => {
     expect(plan.tasks).toHaveLength(1);
     expect(plan.tasks[0].requiredAction).toBe("navigate_next");
   });
+
+  it("handles live KaliLinux Wazuh lab: sudo su runs with Enter, hints ignored, and IPv4 textbox planned as fill_instruction_input", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 1,
+      totalPages: 2,
+      activeVm: "KaliLinux",
+      availableVms: [{ name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true }],
+      blocks: [
+        { tag: "type_text", text: "sudo su", isCode: false, isTypeText: true, isCheckbox: false, checked: false, order: 1 },
+        { tag: "p", text: "Expand this hint for guidance on finding the manager's IP address.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        {
+          tag: "text_input",
+          text: "In the same Terminal window, determine the Wazuh manager's IPv4 address, and then enter it into the following textbox.",
+          isCode: false,
+          isTypeText: false,
+          isCheckbox: false,
+          isTextInput: true,
+          inputValue: "",
+          checked: false,
+          selector: "[data-labpilot-input-id='lp-in-1']",
+          order: 3,
+        },
+      ],
+    });
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "KaliLinux",
+      availableVms: [{ name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true }],
+      vmScreenState: "terminal_active",
+      hasNextPage: true,
+    });
+
+    expect(plan.tasks.map((t) => t.requiredAction)).toEqual([
+      "run_command",
+      "fill_instruction_input",
+      "navigate_next",
+    ]);
+    expect(plan.tasks[0].inputValue).toBe("sudo su");
+    expect(plan.tasks[1].verificationMethod).toBe("dom_input_filled");
+    expect(plan.tasks[1].domSelector).toBe("[data-labpilot-input-id='lp-in-1']");
+  });
 });

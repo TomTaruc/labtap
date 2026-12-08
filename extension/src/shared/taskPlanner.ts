@@ -207,16 +207,20 @@ export function planTasksLocally(params: {
     if (step.actionHint === "select_vm") verificationMethod = "dom_active_vm_matches";
     else if (step.actionHint === "login_vm") verificationMethod = "vision_desktop_ready";
     else if (step.actionHint === "check_task") verificationMethod = "dom_checkbox_checked";
+    else if (step.actionHint === "fill_instruction_input") verificationMethod = "dom_input_filled";
     else if (step.actionHint === "inspect_result") verificationMethod = "observation_check";
 
     tasks.push({
       taskId,
       instructionPage: page,
       originalInstruction: step.originalInstruction,
-      targetVm,
-      requiredApplication: step.requiredApplication || (parsed.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
+      targetVm: step.actionHint === "fill_instruction_input" ? currentVm : targetVm,
+      requiredApplication:
+        step.actionHint === "fill_instruction_input"
+          ? "Terminal + Instructions Textbox"
+          : step.requiredApplication || (parsed.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
       requiredAction: step.actionHint,
-      targetElement,
+      targetElement: step.actionHint === "fill_instruction_input" ? "Instruction textbox" : targetElement,
       inputValue,
       expectedResult:
         step.actionHint === "run_command"
@@ -225,6 +229,8 @@ export function planTasksLocally(params: {
           ? `${step.requiredApplication || "Application"} opens on guest desktop`
           : step.actionHint === "check_task"
           ? "Instruction checkbox is checked"
+          : step.actionHint === "fill_instruction_input"
+          ? "Observed value from VM is entered into the instruction textbox"
           : step.actionHint === "inspect_result"
           ? "Observed state recorded from lab environment"
           : "Expected UI state is visible",

@@ -1,6 +1,6 @@
 import type { LabSnapshot, ResourceVmInfo } from "../shared/types";
 import { detectDesktopSurface } from "./desktopSurface";
-import { extractInstructionBlocks, extractResourceVms, isElementTrulyVisible } from "./instructionReader";
+import { extractInstructionBlocks, extractResourceVms, isElementTrulyVisible, isInvalidVmLabel } from "./instructionReader";
 
 const SUPPORTED_HOSTS = ["labondemand.com", "skillable.com", "cengage.com", "127.0.0.1"];
 
@@ -192,7 +192,9 @@ function detectRemainingTime(): { raw: string; minutes: number | null } {
   let raw = explicit;
   if (!raw) {
     const bodyText = document.body.innerText || "";
-    const minRem = bodyText.match(/(\d+\s*(?:Hours?|Hrs?)\s*\d*\s*(?:Minutes?|Mins?)?\s*Remaining|\d+\s*(?:Minutes?|Mins?)\s*Remaining)/i);
+    const minRem = bodyText.match(
+      /(\d+\s*(?:Hours?|Hrs?|Hr)\s*(?:\d+\s*(?:Minutes?|Mins?|Min)\s*)?Remaining|\d+\s*(?:Minutes?|Mins?|Min)\s*Remaining)/i
+    );
     if (minRem) {
       raw = minRem[1].trim();
     } else {
@@ -208,11 +210,11 @@ function detectRemainingTime(): { raw: string; minutes: number | null } {
     const mins = hms[3] !== undefined ? parseInt(hms[1], 10) * 60 + parseInt(hms[2], 10) : parseInt(hms[1], 10);
     return { raw, minutes: mins };
   }
-  const hm = raw.match(/(\d+)\s*h(?:ours?|rs?)?\s*(\d+)?/i);
+  const hm = raw.match(/(\d+)\s*(?:hours?|hrs?|hr)\s*(?:(\d+)\s*(?:minutes?|mins?|min))?/i);
   if (hm) {
     return { raw, minutes: parseInt(hm[1], 10) * 60 + (hm[2] ? parseInt(hm[2], 10) : 0) };
   }
-  const mins = raw.match(/(\d+)\s*m(?:in(?:ute)?s?)?/i);
+  const mins = raw.match(/(\d+)\s*(?:minutes?|mins?|min)/i);
   if (mins) {
     return { raw, minutes: parseInt(mins[1], 10) };
   }
@@ -272,11 +274,43 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
   const activeTab: LabSnapshot["activeTab"] = resTabEl ? "resources" : "instructions";
 
   const availableVms: ResourceVmInfo[] = extractResourceVms();
-  const activeVm =
-    queryVisibleText(["[data-labpilot='active-vm']", ".active-vm-name", "#activeVmName", ".machineName"]) ||
-    availableVms.find((v) => v.isActive)?.name ||
-    availableVms[0]?.name ||
-    "current_lab_vm";
+
+  // Detect active VM name from explicit selectors OR top-left Skillable VM dropdown (e.g. "KaliLinux ⌄")
+  let activeVm = queryVisibleText([
+    "[data-labpilot='active-vm']",
+    ".active-vm-name",
+    "#activeVmName",
+    "#vmSelect",
+    ".vm-dropdown",
+    ".machine-selector",
+    ".selected-machine",
+  ])
+    .replace(/[⌄▾▼▸►]+$/g, "")
+    .trim();
+
+  if (isInvalidVmLabel(activeVm)) {
+    activeVm = "";
+    // Scan top-left toolbar above the VM canvas (top < 60px, left < 45% viewport)
+    const toolbarBtns = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button'], select, span")).filter((el) => {
+      if (!isElementTrulyVisible(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.top <= 60 && r.left >= 0 && r.left <= window.innerWidth * 0.45 && r.width >= 35 && r.height <= 45;
+    });
+    for (const el of toolbarBtns) {
+      const txt = (el.textContent || "").replace(/[⌄▾▼▸►]+$/g, "").trim();
+      if (txt.length >= 2 && !isInvalidVmLabel(txt) && /^[A-Za-z0-9][A-Za-z0-9._ -]{1,32}$/.test(txt)) {
+        activeVm = txt;
+        break;
+      }
+    }
+  }
+
+  if (!activeVm) {
+    activeVm =
+      availableVms.find((v) => v.isActive && !isInvalidVmLabel(v.name))?.name ||
+      availableVms.find((v) => !isInvalidVmLabel(v.name))?.name ||
+      "current_lab_vm";
+  }
 
   const settingsDialog = Array.from(
     document.querySelectorAll("[data-labpilot='settings-dialog'], .settings-dialog, #settingsDialog, [role='dialog']")

@@ -38,6 +38,7 @@ export type ActionType =
   | "navigate_next"
   | "navigate_prev"
   | "check_task"
+  | "fill_instruction_input"
   | "wait"
   | "pause_for_user";
 
@@ -94,6 +95,8 @@ export interface DomInstructionBlock {
   isCode: boolean;
   isTypeText: boolean;
   isCheckbox: boolean;
+  isTextInput?: boolean;
+  inputValue?: string;
   checked: boolean;
   selector?: string;
   order: number;

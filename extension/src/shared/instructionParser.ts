@@ -15,6 +15,8 @@ const EXPLANATORY_PREFIXES = [
   "in this lab",
   "this lab introduces",
   "for more information",
+  "expand this hint",
+  "collapse this hint",
 ];
 
 const DESTRUCTIVE_KEYWORDS = [
@@ -98,6 +100,7 @@ function classifyAction(
   involvesPaneSettings: boolean,
   isExplanatory: boolean
 ): ActionType {
+  if (blk.isTextInput) return "fill_instruction_input";
   if (isExplanatory && !blk.isCheckbox) return "read";
   if (blk.isCheckbox) return "check_task";
   if (lower.includes("next") && (lower.includes("button") || lower.includes("page") || lower.includes("click next"))) {
@@ -118,7 +121,14 @@ function classifyAction(
   if (blk.isCode || lower.includes("run ") || lower.includes("execute ") || lower.includes("command")) {
     return "run_command";
   }
-  if (blk.isTypeText || lower.includes("type ") || lower.includes("enter ") || lower.includes("input ")) {
+  if (blk.isTypeText) {
+    // Skillable inline Type Text chips that look like terminal commands should run with Enter!
+    if (/^(sudo|su|cd|ls|cat|grep|sed|awk|nano|vi|vim|ip|ifconfig|ipconfig|hostname|systemctl|service|curl|wget|ping|chmod|chown|mkdir|rm|cp|mv|echo|apt|yum|dnf|whoami|pwd|netstat|ss|ps|journalctl|tail|head|find)\b/i.test(lower.trim())) {
+      return "run_command";
+    }
+    return "type_text";
+  }
+  if (lower.includes("type ") || lower.includes("enter ") || lower.includes("input ")) {
     return "type_text";
   }
   if (lower.includes("double-click") || lower.includes("double click")) return "double_click";
@@ -224,10 +234,11 @@ export function parseInstructionsLocally(params: {
     ].some((k) => lower.includes(k));
 
     const isQuestion =
-      line.includes("?") ||
-      ["record the", "what is the", "enter the observed", "note the output", "answer:"].some((k) =>
-        lower.includes(k)
-      );
+      !blk.isTextInput &&
+      (line.includes("?") ||
+        ["record the", "what is the", "enter the observed", "note the output", "answer:"].some((k) =>
+          lower.includes(k)
+        ));
 
     const requiresObservation =
       isQuestion ||

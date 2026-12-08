@@ -102,6 +102,48 @@ function isInsideHeaderOrFooterOrNav(el: Element): boolean {
   return false;
 }
 
+export function isInvalidVmLabel(candidate: string): boolean {
+  const c = candidate.trim();
+  if (!c || c.length > 48) return true;
+  if (/(ctrl|alt|shift|arrow|delete|escape|tab|enter|insert|f\d+|shortcut|keyboard|display|fullscreen|settings|help|end|next|previous)/i.test(c)) {
+    return true;
+  }
+  return false;
+}
+
+export function expandCollapsedHints(): number {
+  let expanded = 0;
+  for (const doc of getDocumentCandidates()) {
+    // 1. Native <details> hints
+    const details = Array.from(doc.querySelectorAll<HTMLDetailsElement>("details:not([open])"));
+    for (const d of details) {
+      if (!isElementTrulyVisible(d)) continue;
+      const summary = d.querySelector<HTMLElement>("summary");
+      const txt = (summary?.textContent || d.textContent || "").toLowerCase();
+      if (txt.includes("hint") || txt.includes("guidance") || txt.includes("expand")) {
+        d.open = true;
+        expanded += 1;
+      }
+    }
+
+    // 2. Skillable expandable hint banners ("Expand this hint for guidance...")
+    const clickables = Array.from(
+      doc.querySelectorAll<HTMLElement>(
+        "[aria-expanded='false'], .hint-header, .hintHeader, .expandable-header, button, [role='button'], div[class*='hint' i]"
+      )
+    );
+    for (const el of clickables) {
+      if (!isElementTrulyVisible(el)) continue;
+      const txt = (el.textContent || "").trim();
+      if (/^expand\s+this\s+hint/i.test(txt) || (el.getAttribute("aria-expanded") === "false" && /hint|guidance/i.test(txt))) {
+        el.click();
+        expanded += 1;
+      }
+    }
+  }
+  return expanded;
+}
+
 export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; rawText: string } {
   const root = getInstructionRoot();
   if (!root) {
@@ -112,9 +154,10 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
   const rawLines: string[] = [];
   const seen = new Set<string>();
   let order = 0;
+  let inputCounter = 0;
 
   const elements = root.querySelectorAll(
-    "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], .typeText, .type-text, span.copyable, input[type='checkbox']"
+    "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], .typeText, .type-text, span.copyable, input[type='checkbox'], input[type='text'], input:not([type]), textarea"
   );
 
   for (const el of Array.from(elements)) {
@@ -123,6 +166,38 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
     if (isInsideHeaderOrFooterOrNav(el)) continue;
 
     const tag = el.tagName.toLowerCase();
+
+    // Handle instruction text input boxes (e.g., "enter the Wazuh manager's IPv4 address into the following textbox")
+    if (
+      (tag === "input" && ((el as HTMLInputElement).type === "text" || !(el as HTMLInputElement).type)) ||
+      tag === "textarea"
+    ) {
+      const input = el as HTMLInputElement | HTMLTextAreaElement;
+      if (input.readOnly || input.disabled) continue;
+      inputCounter += 1;
+      const attrId = `lp-in-${inputCounter}`;
+      input.setAttribute("data-labpilot-input-id", attrId);
+      const selector = input.id ? `#${CSS.escape(input.id)}` : `[data-labpilot-input-id='${attrId}']`;
+      const prevPrompt = blocks.length > 0 ? blocks[blocks.length - 1].text : "Enter observed lab value";
+      const key = `txtin:${selector}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      order += 1;
+      blocks.push({
+        tag: "text_input",
+        text: prevPrompt,
+        isCode: false,
+        isTypeText: false,
+        isCheckbox: false,
+        isTextInput: true,
+        inputValue: input.value.trim(),
+        checked: input.value.trim().length > 0,
+        selector,
+        order,
+      });
+      rawLines.push(`[INPUT:${input.value.trim() || "empty"}]`);
+      continue;
+    }
 
     // Handle instruction task checkboxes
     if (tag === "input" && (el as HTMLInputElement).type === "checkbox") {
@@ -239,8 +314,10 @@ export function extractResourceVms(): ResourceVmInfo[] {
         node.dataset.machineName ||
         node.querySelector("[data-labpilot='vm-name'], .vm-name, .machine-name, h3, h4, strong")?.textContent ||
         ""
-      ).trim();
-      if (!name || seenNames.has(name.toLowerCase())) continue;
+      )
+        .replace(/[⌄▾▼▸►]+$/g, "")
+        .trim();
+      if (!name || isInvalidVmLabel(name) || seenNames.has(name.toLowerCase())) continue;
       seenNames.add(name.toLowerCase());
 
       const osAttr = (node.dataset.vmOs || node.textContent || "").toLowerCase();

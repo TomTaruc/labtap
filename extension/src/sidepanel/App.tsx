@@ -214,6 +214,14 @@ export const App: React.FC = () => {
           </div>
         </section>
 
+        {/* LOCAL BACKEND OFFLINE NOTICE */}
+        {!snapshot.backend.connected && (
+          <div className="lp-banner" style={{ background: "#fef7e0", borderColor: "#fde293", color: "#8a4b00" }}>
+            <strong>Local CV/OCR Backend Offline.</strong> Start <code>scripts\start-backend.bat</code> and paste the
+            token from <code>backend\.labpilot_token</code> in Settings for terminal OCR &amp; auto-answering.
+          </div>
+        )}
+
         {/* APPROVAL BANNER (Assisted Mode / Confirmation Required) */}
         {snapshot.pendingProposal && snapshot.state === "NEEDS_USER_INPUT" && (
           <div className="lp-banner lp-banner-approval" data-testid="approval-banner">
@@ -233,8 +241,18 @@ export const App: React.FC = () => {
                 data-testid="approve-action-btn"
                 onClick={() => dispatchAction("APPROVE_PROPOSAL", { approved: true })}
               >
-                Approve & Execute
+                Approve &amp; Execute
               </button>
+              {snapshot.mode === "ASSISTED_AUTOMATION" && (
+                <button
+                  type="button"
+                  className="lp-btn"
+                  data-testid="switch-full-auto-btn"
+                  onClick={() => dispatchAction("SET_MODE", { mode: "FULL_AUTOMATION" })}
+                >
+                  Switch to Full Auto
+                </button>
+              )}
               <button
                 type="button"
                 className="lp-btn"

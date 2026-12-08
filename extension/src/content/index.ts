@@ -1,6 +1,6 @@
 import { clearCalibrationOverlay, showCalibrationOverlay } from "./calibrationOverlay";
 import { captureCanvasFrameIfAccessible, detectDesktopSurface } from "./desktopSurface";
-import { isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
+import { expandCollapsedHints, isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
 import {
   captureLabSnapshot,
   findVisibleNavButton,
@@ -211,6 +211,26 @@ function checkInstructionCheckbox(selector?: string, textHint?: string): { ok: b
   return { ok: false, error: "Matching instruction checkbox not found." };
 }
 
+function fillInstructionInput(selector: string, value: string): { ok: boolean; value?: string; error?: string } {
+  const el = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+  if (!el || !isElementTrulyVisible(el)) {
+    return { ok: false, error: `Instruction textbox not found or hidden: ${selector}` };
+  }
+  el.scrollIntoView({ block: "nearest", inline: "nearest" });
+  el.focus();
+  const proto = el.tagName.toLowerCase() === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+  if (nativeSetter) {
+    nativeSetter.call(el, value);
+  } else {
+    el.value = value;
+  }
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+  el.dispatchEvent(new Event("change", { bubbles: true }));
+  el.dispatchEvent(new Event("blur", { bubbles: true }));
+  return { ok: true, value: el.value };
+}
+
 // Guard against duplicate listener registration on re-injection
 if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) {
   (window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__ = true;
@@ -247,6 +267,14 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
 
       case "CHECK_INSTRUCTION_BOX":
         sendResponse(checkInstructionCheckbox(message.selector, message.textHint));
+        return false;
+
+      case "EXPAND_INSTRUCTION_HINTS":
+        sendResponse({ ok: true, expanded: expandCollapsedHints() });
+        return false;
+
+      case "FILL_INSTRUCTION_INPUT":
+        sendResponse(fillInstructionInput(String(message.selector || ""), String(message.value || "")));
         return false;
 
       case "HIGHLIGHT_TARGET": {
