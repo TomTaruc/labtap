@@ -418,25 +418,33 @@ class AiProviderManager:
         ocr_lines = [ln.strip() for ln in ocr_text.splitlines() if ln.strip()]
         tail_lines = ocr_lines[-5:]
         tail_lower = "\n".join(tail_lines).lower()
+        full_ocr_lower = ocr_text.lower()
 
+        # Check FULL cropped VM OCR (not just bottom 5 lines) so blurry green prompts never miss Kali/Linux terminals!
         is_terminal_visible = any(
-            k in tail_lower
+            k in full_ocr_lower
             for k in (
                 "@kali",
-                "labuser@",
+                "kali gnu/linux",
+                "kali linux",
+                "labuser",
                 "root@",
                 "student@",
                 "ubuntu@",
                 "[sudo] password",
                 "password for ",
-                "last login:",
+                "last login",
+                "you have new mail",
+                "absolutely no warranty",
+                "/usr/share/doc",
                 "~]$",
                 "~#",
                 "]$",
                 "]#",
                 "ps c:\\",
+                "powershell",
             )
-        )
+        ) and not any(k in full_ocr_lower for k in ("deploy new agent", "agents management", "google chrome"))
 
         awaiting_sudo_pwd = (
             "[sudo] password" in tail_lower
@@ -547,8 +555,10 @@ class AiProviderManager:
                         provider_used=f"hybrid-guard+{self.provider}",
                         observed_ocr_tail="\n".join(tail_lines),
                     )
-                # Extract real IPv4 from bottom lines (skipping `Last login ... from 172.20.0.4` line!)
-                non_login_lines = [ln for ln in tail_lines if "last login" not in ln.lower()]
+                if not ran_ip_discovery:
+                    continue
+                # Extract real IPv4 from bottom lines (NEVER grab SSH bastion `from 172.20.0.4` login IP!)
+                non_login_lines = [ln for ln in tail_lines if "last login" not in ln.lower() and "from " not in ln.lower()]
                 search_text = "\n".join(non_login_lines)
                 ips = re.findall(r"\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b", search_text)
                 valid_ips = [ip for ip in ips if not ip.startswith("127.") and not ip.startswith("255.") and ip != "0.0.0.0"]

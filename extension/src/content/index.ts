@@ -80,12 +80,14 @@ function clickVerifyButton(): { ok: boolean; error?: string } {
 }
 
 function findTabByLabel(labelRegex: RegExp): HTMLElement | null {
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>("[role='tab'], button, a, li"));
-  return (
-    candidates.find(
+  for (const doc of getDocumentCandidates()) {
+    const candidates = Array.from(doc.querySelectorAll<HTMLElement>("[role='tab'], button, a, li"));
+    const match = candidates.find(
       (el) => isElementTrulyVisible(el) && labelRegex.test((el.textContent || "").trim())
-    ) ?? null
-  );
+    );
+    if (match) return match;
+  }
+  return null;
 }
 
 function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
@@ -244,22 +246,24 @@ function peekResourcesCredentials(vmName: string): {
 }
 
 function checkInstructionCheckbox(selector?: string, textHint?: string): { ok: boolean; error?: string } {
-  if (selector) {
-    const el = document.querySelector<HTMLInputElement>(selector);
-    if (el && el.type === "checkbox" && isElementTrulyVisible(el)) {
-      if (!el.checked) el.click();
-      return { ok: true };
-    }
-  }
-  if (textHint) {
-    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='checkbox']")).filter((b) =>
-      isElementTrulyVisible(b)
-    );
-    for (const box of boxes) {
-      const label = (box.closest("label")?.textContent || box.parentElement?.textContent || "").toLowerCase();
-      if (label.includes(textHint.toLowerCase().slice(0, 24))) {
-        if (!box.checked) box.click();
+  for (const doc of getDocumentCandidates()) {
+    if (selector) {
+      const el = doc.querySelector<HTMLInputElement>(selector);
+      if (el && el.type === "checkbox" && isElementTrulyVisible(el)) {
+        if (!el.checked) el.click();
         return { ok: true };
+      }
+    }
+    if (textHint) {
+      const boxes = Array.from(doc.querySelectorAll<HTMLInputElement>("input[type='checkbox']")).filter((b) =>
+        isElementTrulyVisible(b)
+      );
+      for (const box of boxes) {
+        const label = (box.closest("label")?.textContent || box.parentElement?.textContent || "").toLowerCase();
+        if (label.includes(textHint.toLowerCase().slice(0, 24))) {
+          if (!box.checked) box.click();
+          return { ok: true };
+        }
       }
     }
   }
@@ -267,13 +271,34 @@ function checkInstructionCheckbox(selector?: string, textHint?: string): { ok: b
 }
 
 function fillInstructionInput(selector: string, value: string): { ok: boolean; value?: string; error?: string } {
-  const el = document.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
-  if (!el || !isElementTrulyVisible(el)) {
+  let el: HTMLInputElement | HTMLTextAreaElement | null = null;
+  for (const doc of getDocumentCandidates()) {
+    const found = doc.querySelector<HTMLInputElement | HTMLTextAreaElement>(selector);
+    if (found && isElementTrulyVisible(found)) {
+      el = found;
+      break;
+    }
+  }
+  if (!el) {
+    // Fallback: locate the first visible empty text input in the instructions pane
+    for (const doc of getDocumentCandidates()) {
+      const inputs = Array.from(
+        doc.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input[type='text'], input:not([type]), textarea")
+      ).filter((i) => isElementTrulyVisible(i) && !i.readOnly && !i.disabled);
+      const empty = inputs.find((i) => !i.value.trim()) || inputs[0];
+      if (empty) {
+        el = empty;
+        break;
+      }
+    }
+  }
+  if (!el) {
     return { ok: false, error: `Instruction textbox not found or hidden: ${selector}` };
   }
   el.scrollIntoView({ block: "nearest", inline: "nearest" });
   el.focus();
-  const proto = el.tagName.toLowerCase() === "textarea" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const win = el.ownerDocument.defaultView || window;
+  const proto = el.tagName.toLowerCase() === "textarea" ? win.HTMLTextAreaElement.prototype : win.HTMLInputElement.prototype;
   const nativeSetter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
   if (nativeSetter) {
     nativeSetter.call(el, value);
