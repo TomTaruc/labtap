@@ -134,32 +134,42 @@ export function planTasksLocally(params: {
   let prependedSelectVm = false;
   let prependedLoginVm = false;
 
-  if (parsed.involvesVmInteraction && parsed.requiredVms.length > 0) {
-    const neededVm = parsed.requiredVms[0];
-    if (neededVm.toLowerCase() !== currentVm.toLowerCase()) {
-      const selId = `p${page}-select-vm-${neededVm}`;
-      tasks.push({
-        taskId: selId,
-        instructionPage: page,
-        originalInstruction: `Switch active virtual machine to ${neededVm}.`,
-        targetVm: neededVm,
-        requiredApplication: "Skillable Resources Tab",
-        requiredAction: "select_vm",
-        targetElement: `VM ${neededVm}`,
-        inputValue: neededVm,
-        expectedResult: `Active virtual machine changes to ${neededVm}`,
-        verificationMethod: "dom_active_vm_matches",
-        dependencies: [],
-        status: "pending",
-        retryCount: 0,
-        confidence: 0.94,
-        requiresConfirmation: false,
-        isOptional: false,
-      });
-      prevTaskId = selId;
-      currentVm = neededVm;
-      prependedSelectVm = true;
-    }
+  // Only prepend select_vm at the top of the page when the VERY FIRST actionable step requires a different VM
+  // (never hoist a mid-page "Switch to Linux01" above earlier KaliLinux steps!).
+  const firstActionableStep = parsed.steps.find(
+    (s) => !s.isExplanatoryOnly && !s.alreadyCompleted && s.actionHint !== "read" && !s.isVerifyCheckbox
+  );
+  const firstStepNeedsSwitch =
+    firstActionableStep?.actionHint === "select_vm" && firstActionableStep.targetVm
+      ? firstActionableStep.targetVm
+      : firstActionableStep?.targetVm && firstActionableStep.targetVm.toLowerCase() !== currentVm.toLowerCase()
+      ? firstActionableStep.targetVm
+      : null;
+
+  if (parsed.involvesVmInteraction && firstStepNeedsSwitch && firstStepNeedsSwitch.toLowerCase() !== currentVm.toLowerCase()) {
+    const neededVm = firstStepNeedsSwitch;
+    const selId = `p${page}-select-vm-${neededVm}`;
+    tasks.push({
+      taskId: selId,
+      instructionPage: page,
+      originalInstruction: `Switch active virtual machine to ${neededVm}.`,
+      targetVm: neededVm,
+      requiredApplication: "Skillable Resources Tab",
+      requiredAction: "select_vm",
+      targetElement: `VM ${neededVm}`,
+      inputValue: neededVm,
+      expectedResult: `Active virtual machine changes to ${neededVm}`,
+      verificationMethod: "dom_active_vm_matches",
+      dependencies: [],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.94,
+      requiresConfirmation: false,
+      isOptional: false,
+    });
+    prevTaskId = selId;
+    currentVm = neededVm;
+    prependedSelectVm = true;
   }
 
   // Only prepend login_vm when screen is genuinely a login screen AND not already a Linux/Windows terminal!
@@ -186,8 +196,10 @@ export function planTasksLocally(params: {
     prependedLoginVm = true;
   }
 
-  // Deduplicate: track exact commands already planned so a summary bullet + expanded hint code block don't run twice
+  // Deduplicate commands per VM section so summary bullets + hints don't run twice on the same VM,
+  // while still allowing Linux01 to run its own `sudo su` + `Passw0rd!` after switching from KaliLinux!
   const seenCommands = new Set<string>();
+  let sectionVm = currentVm;
 
   for (const step of parsed.steps) {
     // CRITICAL: Never turn pure explanatory / read-only prose paragraphs or Check-Your-Work boxes into manual tasks!
@@ -195,24 +207,38 @@ export function planTasksLocally(params: {
     if (step.isOptional && !step.isQuestion) continue;
     if (step.actionHint === "navigate_next") continue;
     if (prependedLoginVm && step.actionHint === "login_vm") continue;
-    if (prependedSelectVm && step.actionHint === "select_vm" && (!step.targetVm || step.targetVm.toLowerCase() === currentVm.toLowerCase())) {
+
+    // Update section VM sequentially whenever an instruction says "Switch to <VM>"
+    if (step.actionHint === "select_vm" && step.targetVm) {
+      if (prependedSelectVm && step.targetVm.toLowerCase() === sectionVm.toLowerCase()) {
+        continue;
+      }
+      sectionVm = step.targetVm;
+    } else if (prependedSelectVm && step.actionHint === "select_vm") {
       continue;
     }
 
     const taskId = `p${page}-s${step.stepIndex}`;
-    const targetVm = step.targetVm || (parsed.involvesVmInteraction ? currentVm : "instructions_pane");
+    const targetVm =
+      step.actionHint === "select_vm"
+        ? step.targetVm || sectionVm
+        : parsed.involvesVmInteraction
+        ? sectionVm
+        : "instructions_pane";
     const targetElement = step.uiTargets[0] || step.requiredApplication || "active_window";
     let inputValue = step.commands[0] ?? step.exactValues[0];
+    if (step.actionHint === "select_vm" && !inputValue) {
+      inputValue = targetVm;
+    }
     if (!inputValue && step.actionHint === "open_app" && step.requiredApplication) {
       inputValue = step.requiredApplication;
     }
-    // Never schedule empty run_command or type_text tasks derived from explanatory prose
-    if ((step.actionHint === "run_command" || step.actionHint === "type_text") && !inputValue) {
-      continue;
-    }
-    // Skip duplicate back-to-back commands (e.g. inline `sudo su` chip followed immediately by hint `<pre>sudo su</pre>`)
-    if ((step.actionHint === "run_command" || step.actionHint === "type_text") && inputValue) {
-      const cmdKey = `${targetVm.toLowerCase()}::${inputValue.trim()}`;
+    // Never schedule empty run_command/type_text OR bare port numbers (e.g. "8088") as terminal commands
+    if (step.actionHint === "run_command" || step.actionHint === "type_text") {
+      if (!inputValue || /^\d{1,5}$/.test(inputValue.trim())) {
+        continue;
+      }
+      const cmdKey = `${sectionVm.toLowerCase()}::${inputValue.trim()}`;
       if (seenCommands.has(cmdKey)) continue;
       seenCommands.add(cmdKey);
     }

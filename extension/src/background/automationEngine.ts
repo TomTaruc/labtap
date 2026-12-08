@@ -766,6 +766,23 @@ export class AutomationEngine {
       const beforePage = this.lab.currentPage;
       const beforeSignature = this.lab.pageSignature;
 
+      // Pre-execution live terminal state check: avoid typing `sudo su` or `Passw0rd!` when ALREADY root@!
+      if (
+        (task.requiredAction === "run_command" || task.requiredAction === "type_text") &&
+        beforeFrame &&
+        this.backendHealth.connected &&
+        this.settings.backendToken
+      ) {
+        const preSkip = await this.checkTerminalPrecondition(task, beforeFrame);
+        if (preSkip.alreadySatisfied) {
+          task.status = "verified";
+          task.errorInfo = undefined;
+          task.observedEvidence = preSkip.reason;
+          this.addLog(task.requiredAction, task.targetElement, "verified", preSkip.reason);
+          return true;
+        }
+      }
+
       try {
         await this.performTaskAction(task, beforeFrame);
       } catch (err) {
@@ -1031,11 +1048,26 @@ export class AutomationEngine {
     }
 
     if (task.requiredAction === "run_command" || task.requiredAction === "type_text") {
+      // VM Mismatch Guard: NEVER blast Linux01/WinSecVM commands into KaliLinux!
+      if (
+        task.targetVm &&
+        task.targetVm !== "current_lab_vm" &&
+        task.targetVm !== "instructions_pane" &&
+        this.lab.activeVm &&
+        this.lab.activeVm !== "current_lab_vm" &&
+        this.lab.activeVm.toLowerCase() !== task.targetVm.toLowerCase()
+      ) {
+        this.addLog("VM switch guard", `${this.lab.activeVm} → ${task.targetVm}`, "info");
+        await this.sendToTab(this.boundTabId, { type: "SELECT_VM", vmName: task.targetVm }).catch(() => {});
+        await this.interruptibleSleep(1400);
+        await this.refreshActiveLab(this.boundTabId);
+      }
+
       // Focus active terminal/input area on guest canvas
       const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.45, normY: 0.45 });
       await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
       await this.cdp.click(pt.x, pt.y);
-      await sleep(120);
+      await this.interruptibleSleep(140);
       const value = task.inputValue || "";
 
       // Prefer Skillable's native "Type" button on dark code blocks when present (avoids any RDP Shift/layout drift!)
@@ -1048,7 +1080,10 @@ export class AutomationEngine {
           });
           if (btnRes?.ok) {
             usedNativeTypeBtn = true;
-            await sleep(350);
+            // Condition-based wait proportional to length so Skillable finishes typing long multi-line scripts!
+            const estimatedTypingMs = Math.min(15000, Math.max(850, value.length * 34));
+            await this.interruptibleSleep(estimatedTypingMs);
+            await this.waitForDesktopToStabilize(6000);
           }
         } catch {
           usedNativeTypeBtn = false;
@@ -1067,11 +1102,13 @@ export class AutomationEngine {
             `${this.lab.activeVm} ${task.originalInstruction} ${value}`
           );
         if (isTerminalContext) {
-          await sleep(110);
+          await this.interruptibleSleep(140);
           await this.cdp.pressKey("Enter");
-          // Give sudo / systemctl commands extra settle time so prompts/output appear cleanly
-          if (/^(sudo|su|systemctl)\b/i.test(value.trim())) {
-            await sleep(850);
+          // Give sudo / systemctl / multi-line scripts time to finish executing and return to a stable prompt
+          const settleMs = value.includes("\n") || value.length > 100 ? 1800 : /^(sudo|su|systemctl|curl|apt|yum)\b/i.test(value.trim()) ? 1100 : 450;
+          await this.interruptibleSleep(settleMs);
+          if (value.includes("\n") || value.length > 100) {
+            await this.waitForDesktopToStabilize(6000);
           }
         }
       }
@@ -1269,6 +1306,99 @@ export class AutomationEngine {
         };
       }
     }
+  }
+
+  private async interruptibleSleep(totalMs: number): Promise<void> {
+    const step = 200;
+    let elapsed = 0;
+    while (elapsed < totalMs && !this.stopRequested) {
+      const chunk = Math.min(step, totalMs - elapsed);
+      await sleep(chunk);
+      elapsed += chunk;
+    }
+  }
+
+  /**
+   * Condition-based wait: polls guest frames until two consecutive captures stabilize
+   * so long Skillable native `Type` scripts never collide with the next command!
+   */
+  private async waitForDesktopToStabilize(maxWaitMs = 6000): Promise<void> {
+    const start = Date.now();
+    let prev = await this.captureDesktopFrame();
+    while (Date.now() - start < maxWaitMs && !this.stopRequested) {
+      await this.interruptibleSleep(650);
+      const curr = await this.captureDesktopFrame();
+      if (!prev || !curr) return;
+      if (prev.dataUrl === curr.dataUrl) {
+        return;
+      }
+      if (this.backendHealth.connected && this.settings.backendToken) {
+        try {
+          const diff = await this.backend.analyzeVision({
+            image_base64: curr.dataUrl,
+            previous_image_base64: prev.dataUrl,
+            run_ocr: false,
+          });
+          if (diff.visual_change_ratio !== null && diff.visual_change_ratio < 0.001) {
+            return;
+          }
+        } catch {
+          // continue polling
+        }
+      }
+      prev = curr;
+    }
+  }
+
+  /**
+   * Inspects the live terminal OCR tail before running sudo/password steps:
+   * - If already root@ (#), skips redundant `sudo su` or `Passw0rd!` cleanly instead of typing Passw0rd! into bash!
+   */
+  private async checkTerminalPrecondition(
+    task: StructuredTask,
+    beforeFrame: { dataUrl: string; width: number; height: number; isFullTab: boolean }
+  ): Promise<{ alreadySatisfied: boolean; reason: string }> {
+    const val = (task.inputValue || "").trim();
+    const isSudoSu = /^(?:sudo\s+su|su\s*-?)$/i.test(val);
+    const isSudoPassword =
+      /^passw[0o]rd[!@#$%^&*0-9]*$/i.test(val) ||
+      (/\bpassword\b/i.test(task.originalInstruction) && val.length >= 4 && !val.includes(" "));
+
+    if (!isSudoSu && !isSudoPassword) {
+      return { alreadySatisfied: false, reason: "" };
+    }
+
+    try {
+      const ocr = await this.backend.extractOcr(beforeFrame.dataUrl);
+      const tailLines = ocr.full_text
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .slice(-3);
+      const tailText = tailLines.join("\n").toLowerCase();
+
+      const awaitingPasswordPrompt =
+        tailText.includes("[sudo] password") ||
+        tailText.includes("password for ") ||
+        /password\s*:\s*$/i.test(tailText);
+
+      const alreadyRootPrompt =
+        !awaitingPasswordPrompt &&
+        (tailText.includes("root@") || /(?:^|\n)[^\n]*#\s*$/.test(tailText));
+
+      if (alreadyRootPrompt) {
+        return {
+          alreadySatisfied: true,
+          reason: isSudoSu
+            ? "Terminal is already elevated to root (#); skipped redundant sudo su."
+            : "Terminal is already elevated to root (#) and not prompting for password; skipped redundant password entry.",
+        };
+      }
+    } catch {
+      // Proceed normally if OCR check fails
+    }
+
+    return { alreadySatisfied: false, reason: "" };
   }
 
   private extractObservedAnswer(promptLower: string, ocrText: string): string | null {

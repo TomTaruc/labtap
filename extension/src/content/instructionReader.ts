@@ -218,6 +218,13 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
     "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], .typeText, .type-text, span.copyable, input[type='checkbox'], input[type='text'], input:not([type]), textarea"
   );
 
+  // Check if this page contains dedicated Skillable <pre> code blocks (e.g., from expanded hints).
+  // When dedicated <pre> blocks are present, inline chips inside prose sentences (like "port [8088]"
+  // or summary chips "[sudo su] and [Passw0rd!]") are duplicates/constants and must NOT become extra tasks!
+  const hasDedicatedCodeBlocks = Array.from(root.querySelectorAll("pre")).some(
+    (p) => isElementTrulyVisible(p) && extractCleanCommandText(p).length > 0
+  );
+
   for (const el of Array.from(elements)) {
     // CRITICAL: Skip hidden elements (e.g., inactive Skillable instruction pages in DOM!)
     if (!isElementTrulyVisible(el)) continue;
@@ -295,8 +302,12 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       el.classList.contains("typeText") ||
       el.classList.contains("type-text")
     ) {
+      // Skip inline prose chips (like "port [8088]" or duplicate "[Passw0rd!]") when dedicated <pre> code blocks exist
+      if (hasDedicatedCodeBlocks && el.closest("p, li") && !el.closest("pre")) {
+        continue;
+      }
       const text = extractCleanCommandText(el);
-      if (!text || /^(type|copy)$/i.test(text)) continue;
+      if (!text || /^(type|copy)$/i.test(text) || /^\d{1,5}$/.test(text)) continue;
       const key = `tt:${text}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -315,14 +326,15 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       continue;
     }
 
-    // Skip nested code elements when parent pre/p/li captures them with backtick preservation
+    // Skip nested code elements when parent pre/p/li captures them
     const parentTag = el.parentElement?.tagName.toLowerCase() ?? "";
     if (tag === "code" && (parentTag === "pre" || parentTag === "p" || parentTag === "li")) {
       continue;
     }
 
+    const isCode = tag === "pre" || tag === "code";
     let rawTextStr = "";
-    if (tag === "pre" || tag === "code") {
+    if (isCode) {
       rawTextStr = extractCleanCommandText(el);
     } else if ((tag === "p" || tag === "li") && el.querySelector("code")) {
       const clone = el.cloneNode(true) as HTMLElement;
@@ -338,9 +350,11 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       rawTextStr = clone.textContent || "";
     }
 
-    const text = rawTextStr.replace(/\s+/g, " ").trim();
+    // CRITICAL: Preserve exact newlines inside multi-line <pre> scripts! Only collapse whitespace in prose.
+    const text = isCode
+      ? rawTextStr.replace(/\r\n/g, "\n").trim()
+      : rawTextStr.replace(/\s+/g, " ").trim();
     if (!text) continue;
-    const isCode = tag === "pre" || tag === "code";
     const key = `${tag}:${text}`;
     if (seen.has(key)) continue;
     seen.add(key);

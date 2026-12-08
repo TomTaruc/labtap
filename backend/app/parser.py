@@ -527,6 +527,7 @@ class InstructionParserAndPlanner:
         # Visual + OCR verifications for streamed VM actions
         visual_diff: float | None = None
         ocr_text = req.observed_output or ""
+        before_ocr_text = ""
         screen_state = "unknown"
 
         if req.before_image_base64 and req.after_image_base64:
@@ -540,6 +541,10 @@ class InstructionParserAndPlanner:
             if analysis.ocr_text:
                 ocr_text = (ocr_text + "\n" + analysis.ocr_text).strip()
 
+        if req.before_image_base64 and self.vision and self.vision.ocr.available:
+            before_analysis = self.vision.analyze(req.before_image_base64, run_ocr=True)
+            before_ocr_text = before_analysis.ocr_text or ""
+
         if method == "vision_desktop_ready":
             ok = screen_state not in ("black_screen", "loading", "login_screen", "error_dialog")
             return TaskVerifyResponse(
@@ -551,9 +556,14 @@ class InstructionParserAndPlanner:
                 suggested_recovery=None if ok else "Wait for guest login to complete or check credentials without repeating blindly.",
             )
 
-        # Detect explicit terminal / command failure messages in OCR output so failed commands NEVER pass!
+        # Detect NEW terminal / command failure messages (only in the bottom 4 lines / newly added output,
+        # NEVER failing because of old scrollback lines from earlier commands!)
         if ocr_text and req.task.required_action in (ActionType.RUN_COMMAND, ActionType.TYPE_TEXT):
-            ocr_lower = ocr_text.lower()
+            tail_lines = [ln.strip() for ln in ocr_text.splitlines() if ln.strip()][-4:]
+            tail_lower = "\n".join(tail_lines).lower()
+            before_lines = [ln.strip() for ln in before_ocr_text.splitlines() if ln.strip()]
+            before_tail_lower = "\n".join(before_lines[-4:]).lower()
+
             terminal_errors = [
                 "command not found",
                 "sorry, try again",
@@ -564,15 +574,19 @@ class InstructionParserAndPlanner:
                 "is not recognized as an internal or external command",
             ]
             for err_sig in terminal_errors:
-                if err_sig in ocr_lower:
-                    return TaskVerifyResponse(
-                        verified=False,
-                        confidence=0.95,
-                        reason=f"Guest terminal reported error: '{err_sig}'",
-                        observed_evidence=ocr_text[-240:],
-                        visual_change_ratio=visual_diff,
-                        suggested_recovery="Inspect the guest terminal output and verify prerequisites (e.g., sudo elevation or exact command syntax) before retrying.",
-                    )
+                if err_sig in tail_lower:
+                    # Only fail if this error is new (either count increased or not identical to prior tail)
+                    if tail_lower.count(err_sig) > before_tail_lower.count(err_sig) or (
+                        not before_ocr_text and err_sig in tail_lower
+                    ):
+                        return TaskVerifyResponse(
+                            verified=False,
+                            confidence=0.95,
+                            reason=f"Guest terminal reported error: '{err_sig}'",
+                            observed_evidence="\n".join(tail_lines)[-240:],
+                            visual_change_ratio=visual_diff,
+                            suggested_recovery="Inspect the guest terminal output and verify prerequisites (e.g., sudo elevation or exact command syntax) before retrying.",
+                        )
 
         # Command output / typed text / UI visual change verification
         if req.task.input_value and ocr_text:

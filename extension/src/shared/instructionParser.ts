@@ -279,10 +279,22 @@ export function parseInstructionsLocally(params: {
       }
     }
 
+    // Detect target VM: check known availableVms OR explicit "Switch to <VMName>" / "on <VMName>" syntax!
     let stepVm: string | null =
       vmNames.find((name) => new RegExp(`\\b${escapeRegex(name)}\\b`, "i").test(line)) ?? null;
-    if (!stepVm && involvesVmInteraction) {
-      stepVm = requiredVms[0] ?? params.activeVm ?? null;
+    if (!stepVm && !blk.isCode && !blk.isTypeText) {
+      const switchMatch = line.match(/\b(?:switch\s+to|on|select)\s+(?:the\s+)?([A-Z][A-Za-z0-9_-]{2,24})\b/);
+      if (
+        switchMatch &&
+        !/^(The|This|That|Terminal|Window|Browser|Instructions|Resources|Settings|Next|Previous|Wazuh|Verify|Check|Enter|Click|Open|Run|Select)$/i.test(
+          switchMatch[1]
+        )
+      ) {
+        stepVm = switchMatch[1];
+      }
+    }
+    if (!stepVm && involvesVmInteraction && !blk.isCode && !blk.isTypeText) {
+      stepVm = params.activeVm ?? null;
     }
 
     steps.push({

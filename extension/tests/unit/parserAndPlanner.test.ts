@@ -222,4 +222,46 @@ describe("Instruction parsing & task planning", () => {
     expect(plan.tasks[1].inputValue).toBe("Passw0rd!");
     expect(plan.tasks[2].verificationMethod).toBe("dom_all_checks_passed");
   });
+
+  it("tracks per-section VM switches (KaliLinux -> Linux01) without mixing VMs or executing bare port numbers like 8088", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 2,
+      totalPages: 3,
+      activeVm: "KaliLinux",
+      availableVms: [
+        { name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true },
+        { name: "Linux01", osType: "linux", hasCredentials: true, isActive: false },
+      ],
+      blocks: [
+        { tag: "pre", text: "sudo su", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 1 },
+        { tag: "pre", text: "Passw0rd!", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        { tag: "type_text", text: "8088", isCode: false, isTypeText: true, isCheckbox: false, checked: false, order: 3 },
+        { tag: "li", text: "Switch to Linux01, and then in the Terminal window, elevate to root.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 4 },
+        { tag: "pre", text: "sudo su", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 5 },
+        { tag: "pre", text: "Passw0rd!", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 6 },
+      ],
+    });
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "KaliLinux",
+      availableVms: [
+        { name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true },
+        { name: "Linux01", osType: "linux", hasCredentials: true, isActive: false },
+      ],
+      vmScreenState: "terminal_active",
+      hasNextPage: false,
+    });
+
+    // Bare port 8088 must NOT be scheduled as a command
+    expect(plan.tasks.some((t) => t.inputValue === "8088")).toBe(false);
+    // KaliLinux gets sudo su + Passw0rd!, then select_vm Linux01, then Linux01 gets its own sudo su + Passw0rd!
+    expect(plan.tasks.map((t) => `${t.requiredAction}@${t.targetVm}:${t.inputValue}`)).toEqual([
+      "run_command@KaliLinux:sudo su",
+      "run_command@KaliLinux:Passw0rd!",
+      "select_vm@Linux01:Linux01",
+      "run_command@Linux01:sudo su",
+      "run_command@Linux01:Passw0rd!",
+    ]);
+  });
 });

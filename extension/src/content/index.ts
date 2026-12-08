@@ -91,7 +91,9 @@ function findTabByLabel(labelRegex: RegExp): HTMLElement | null {
 function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
   // 1. Live Skillable inline VM switch chip directly inside the instructions (e.g. "[🖥] Linux01", "[🖥] WinSecVM")
   for (const doc of getDocumentCandidates()) {
-    const inlineChips = Array.from(doc.querySelectorAll<HTMLElement>("button, a, [role='button'], span.machine, .select-machine"));
+    const inlineChips = Array.from(
+      doc.querySelectorAll<HTMLElement>("button, a, [role='button'], span.machine, .select-machine, .machineLink")
+    );
     const chip = inlineChips.find((el) => {
       if (!isElementTrulyVisible(el)) return false;
       const txt = (el.textContent || "").replace(/[⌄▾▼▸►]+$/g, "").trim();
@@ -103,7 +105,32 @@ function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
     }
   }
 
-  // 2. Standard Resources tab VM switcher
+  // 2. Top-left Skillable VM switcher dropdown (e.g. "KaliLinux ⌄") -> open dropdown & click matching VM option
+  const dropdownTrigger = Array.from(
+    document.querySelectorAll<HTMLElement>("button, [role='button'], select, a, div")
+  ).find((el) => {
+    if (!isElementTrulyVisible(el) || el.children.length > 3) return false;
+    const r = el.getBoundingClientRect();
+    if (r.top < 0 || r.top > 65 || r.left < 0 || r.left > window.innerWidth * 0.45) return false;
+    const txt = (el.textContent || "").trim();
+    return txt.length >= 3 && /[A-Za-z]/.test(txt) && !/ctrl|alt|shift/i.test(txt);
+  });
+  if (dropdownTrigger) {
+    dropdownTrigger.click();
+    const menuItems = Array.from(
+      document.querySelectorAll<HTMLElement>("[role='menuitem'], [role='option'], li, button, a, option")
+    );
+    const match = menuItems.find((el) => {
+      if (!isElementTrulyVisible(el) || el === dropdownTrigger) return false;
+      return (el.textContent || "").trim().toLowerCase() === vmName.toLowerCase();
+    });
+    if (match) {
+      match.click();
+      return { ok: true };
+    }
+  }
+
+  // 3. Standard Resources tab VM switcher
   const resTab =
     document.querySelector<HTMLElement>("[data-labpilot='tab-resources'], .tab-resources, button[data-tab='resources']") ||
     findTabByLabel(/^resources$/i);
