@@ -29,12 +29,15 @@ class Settings(BaseSettings):
 
     ai_provider: str = "local_deterministic"
     external_ai_enabled: bool = False
-    local_vision_url: str = "http://127.0.0.1:11434/api/generate"
-    local_vision_model: str = "llava:7b"
+    local_vision_url: str = "http://127.0.0.1:11434/api/chat"
+    local_vision_model: str = "qwen2.5vl:7b"
     gemini_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
-    gemini_model: str = "gemini-2.0-flash"
+    gemini_model: str = "gemini-2.5-flash"
     gemini_api_key: str = ""
-    ai_timeout_seconds: float = 25.0
+    openai_api_base: str = "https://api.openai.com/v1"
+    openai_model: str = "gpt-4o-mini"
+    openai_api_key: str = ""
+    ai_timeout_seconds: float = 30.0
 
     def ensure_runtime_token(self) -> str:
         """Load or generate a local-only authentication token for extension-to-backend calls."""

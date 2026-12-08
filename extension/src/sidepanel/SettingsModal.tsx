@@ -34,6 +34,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     latency_ms: number;
   } | null>(null);
 
+  const handleProviderChange = (nextProvider: ExtensionSettings["aiConfig"]["provider"]) => {
+    let model = draft.aiConfig.model;
+    let apiBase = draft.aiConfig.apiBase;
+    if (nextProvider === "gemini_compatible") {
+      if (!model || !model.includes("gemini")) model = "gemini-2.5-flash";
+      if (!apiBase || !apiBase.includes("googleapis")) apiBase = "https://generativelanguage.googleapis.com/v1beta";
+    } else if (nextProvider === "openai_compatible") {
+      if (!model || model.includes("gemini") || model.includes("llava") || model.includes("qwen")) model = "gpt-4o-mini";
+      if (!apiBase || apiBase.includes("googleapis") || apiBase.includes("11434")) apiBase = "https://api.openai.com/v1";
+    } else if (nextProvider === "local_vision_http") {
+      if (!model || model.includes("gemini") || model.includes("gpt")) model = "qwen2.5vl:7b";
+      if (!apiBase || !apiBase.includes("11434")) apiBase = "http://127.0.0.1:11434/api/chat";
+    }
+    setDraft({
+      ...draft,
+      aiConfig: {
+        ...draft.aiConfig,
+        provider: nextProvider,
+        model,
+        apiBase,
+      },
+    });
+  };
+
   const handleTest = async () => {
     setTesting(true);
     setTestResult(null);
@@ -126,18 +150,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               id="lp-ai-provider"
               value={draft.aiConfig.provider}
               onChange={(e) =>
-                setDraft({
-                  ...draft,
-                  aiConfig: {
-                    ...draft.aiConfig,
-                    provider: e.target.value as ExtensionSettings["aiConfig"]["provider"],
-                  },
-                })
+                handleProviderChange(e.target.value as ExtensionSettings["aiConfig"]["provider"])
               }
             >
-              <option value="local_deterministic">Local Deterministic + OpenCV/OCR (Offline)</option>
-              <option value="local_vision_http">Local Vision Model HTTP (e.g., Ollama on 127.0.0.1)</option>
-              <option value="gemini_compatible">Gemini-Compatible Multimodal API (Opt-In)</option>
+              <option value="local_deterministic">Local Deterministic + OpenCV/OCR (Offline Rules)</option>
+              <option value="gemini_compatible">Gemini Vision Agent (Recommended for Any Lab)</option>
+              <option value="openai_compatible">OpenAI-Compatible Vision Agent (GPT-4o / OpenRouter / LM Studio)</option>
+              <option value="local_vision_http">Local Ollama Vision Agent (127.0.0.1 — Private & Free)</option>
             </select>
           </div>
 
@@ -178,7 +197,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   onChange={(e) =>
                     setDraft({
                       ...draft,
-                      aiConfig: { ...draft.aiConfig, timeoutSeconds: Number(e.target.value) || 20 },
+                      aiConfig: { ...draft.aiConfig, timeoutSeconds: Number(e.target.value) || 30 },
                     })
                   }
                 />
@@ -186,7 +205,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </>
           )}
 
-          {draft.aiConfig.provider === "gemini_compatible" && (
+          {(draft.aiConfig.provider === "gemini_compatible" || draft.aiConfig.provider === "openai_compatible") && (
             <>
               <div className="lp-checkbox-row">
                 <input
@@ -201,7 +220,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   }
                 />
                 <label htmlFor="lp-ext-ai">
-                  Explicitly enable external AI requests (sensitive data is redacted before sending)
+                  Explicitly enable external Vision AI agent requests (API keys/local tokens are redacted before sending)
                 </label>
               </div>
               <div className="lp-field">
@@ -210,7 +229,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   id="lp-ai-key"
                   type="password"
                   value={draft.aiConfig.apiKey}
-                  placeholder="Enter API key"
+                  placeholder={draft.aiConfig.provider === "gemini_compatible" ? "Paste Gemini API key (AIza...)" : "Paste API key (sk-...)"}
                   onChange={(e) =>
                     setDraft({ ...draft, aiConfig: { ...draft.aiConfig, apiKey: e.target.value } })
                   }

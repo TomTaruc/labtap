@@ -285,12 +285,12 @@ class SessionStatusResponse(BaseModel):
 
 
 class AiProviderConfigRequest(BaseModel):
-    provider: Literal["local_deterministic", "local_vision_http", "gemini_compatible"]
+    provider: Literal["local_deterministic", "local_vision_http", "gemini_compatible", "openai_compatible"]
     external_ai_enabled: bool = False
     model: str = ""
     api_base: str = ""
     api_key: str = ""
-    timeout_seconds: float = Field(ge=2.0, le=120.0, default=20.0)
+    timeout_seconds: float = Field(ge=2.0, le=120.0, default=30.0)
 
     @field_validator("api_base")
     @classmethod
@@ -308,3 +308,67 @@ class AiProviderTestResponse(BaseModel):
     capabilities: list[str]
     message: str
     latency_ms: float
+
+
+class AgentActionKind(str, Enum):
+    CLICK_GUEST = "click_guest"
+    DOUBLE_CLICK_GUEST = "double_click_guest"
+    RIGHT_CLICK_GUEST = "right_click_guest"
+    TYPE_GUEST = "type_guest"
+    KEY_COMBO_GUEST = "key_combo_guest"
+    SCROLL_GUEST = "scroll_guest"
+    SELECT_VM = "select_vm"
+    FILL_INSTRUCTION_INPUT = "fill_instruction_input"
+    CLICK_DOM = "click_dom"
+    CLICK_VERIFY = "click_verify"
+    NAVIGATE_NEXT = "navigate_next"
+    WAIT = "wait"
+    DONE_PAGE = "done_page"
+    PAUSE_FOR_USER = "pause_for_user"
+
+
+class AgentHistoryItem(BaseModel):
+    action: str
+    target: str
+    input_value: str | None = None
+    outcome: str
+    verified: bool = True
+
+
+class AgentNextActionRequest(BaseModel):
+    lab_title: str = ""
+    page_number: int = 1
+    total_pages: int = 1
+    has_next_page: bool = False
+    active_vm: str = "current_lab_vm"
+    available_vms: list[str] = Field(default_factory=list)
+    instructions_text: str = ""
+    code_blocks: list[dict[str, Any]] = Field(default_factory=list)
+    text_inputs: list[dict[str, Any]] = Field(default_factory=list)
+    check_your_work: dict[str, Any] = Field(default_factory=dict)
+    screenshot_base64: str | None = None
+    surface_crop: BoundingBox | None = None
+    recent_history: list[AgentHistoryItem] = Field(default_factory=list)
+
+
+class AgentNextActionResponse(BaseModel):
+    action: AgentActionKind
+    reasoning: str
+    target: str
+    machine: str = "current_lab_vm"
+    norm_x: float | None = Field(default=None, ge=0.0, le=1.0)
+    norm_y: float | None = Field(default=None, ge=0.0, le=1.0)
+    text: str | None = None
+    press_enter: bool = True
+    keys: list[str] = Field(default_factory=list)
+    delta_y: int | None = None
+    vm_name: str | None = None
+    dom_selector: str | None = None
+    semantic_target: str | None = None
+    native_type_button_selector: str | None = None
+    wait_ms: int = Field(default=1500, ge=200, le=15000)
+    expected_result: str = ""
+    confidence: float = Field(default=0.85, ge=0.0, le=1.0)
+    requires_confirmation: bool = False
+    provider_used: str = "local_deterministic"
+    observed_ocr_tail: str = ""

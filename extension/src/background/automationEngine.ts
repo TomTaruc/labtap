@@ -1,6 +1,7 @@
 import { validateActionProposal } from "../shared/actionValidator";
 import { BackendClient } from "../shared/backendClient";
 import {
+  computeSurfaceCropInScreenshot,
   hasSurfaceLayoutChanged,
   mapGuestImagePointToCdpViewport,
   mapNormalizedGuestPointToCdpViewport,
@@ -15,7 +16,10 @@ import {
 import { planTasksLocally, taskToProposal } from "../shared/taskPlanner";
 import type {
   ActionProposal,
+  ActionType,
   ActivityLogEntry,
+  AgentHistoryItem,
+  AgentNextActionResponse,
   AutomationMode,
   BackendHealthStatus,
   CompletionReport,
@@ -40,10 +44,10 @@ export const DEFAULT_SETTINGS: ExtensionSettings = {
   aiConfig: {
     provider: "local_deterministic",
     externalAiEnabled: false,
-    model: "gemini-2.0-flash",
+    model: "gemini-2.5-flash",
     apiBase: "https://generativelanguage.googleapis.com/v1beta",
     apiKey: "",
-    timeoutSeconds: 20,
+    timeoutSeconds: 30,
   },
 };
 
@@ -69,6 +73,11 @@ export class AutomationEngine {
   private pendingProposal: ActionProposal | null = null;
   private pendingApprovalReason: string | null = null;
   private screenState = "unknown";
+  private lastAiReasoning: string | null = null;
+  private agentHistory: AgentHistoryItem[] = [];
+  private expandedHintPages = new Set<string>();
+  private lastAgentFingerprint = "";
+  private repeatedAgentCount = 0;
   private lastError: string | null = null;
   private recommendedSolution: string | null = null;
   private calibrationStatus: EngineSnapshot["calibrationStatus"] = "uncalibrated";
@@ -127,6 +136,10 @@ export class AutomationEngine {
       // Storage unavailable in unit test environment without mock
     }
     await this.checkBackendHealth();
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.configureAiProvider(this.settings.aiConfig).catch(() => {});
+      await this.checkBackendHealth();
+    }
     this.emitSnapshot();
   }
 
@@ -209,6 +222,7 @@ export class AutomationEngine {
       pendingProposal: this.pendingProposal ? { ...this.pendingProposal } : null,
       pendingApprovalReason: this.pendingApprovalReason,
       screenState: this.screenState,
+      lastAiReasoning: this.lastAiReasoning,
       backend: { ...this.backendHealth },
       logs: [...this.logs],
       lastError: this.lastError,
@@ -343,9 +357,10 @@ export class AutomationEngine {
       return this.getSnapshot();
     }
 
-    // Start backend session if connected & authenticated
+    // Start backend session & sync active AI provider config if connected & authenticated
     await this.checkBackendHealth();
     if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.configureAiProvider(this.settings.aiConfig).catch(() => {});
       try {
         const res = await this.backend.startSession({
           lab_title: snap.labTitle,
@@ -363,6 +378,10 @@ export class AutomationEngine {
     } else {
       this.sessionId = `local_${Date.now()}`;
     }
+
+    this.lastAiReasoning = null;
+    this.repeatedAgentCount = 0;
+    this.lastAgentFingerprint = "";
 
     this.addLog(
       "Automation started",
@@ -477,6 +496,17 @@ export class AutomationEngine {
     this.pauseRequested = false;
     this.cdp.resetAbort();
 
+    if (this.isMultimodalAgentActive()) {
+      await this.refreshActiveLab(explicitTabId);
+      await this.executeMultimodalAgentTurn(true);
+      if (this.fsm.state !== "STOPPED" && this.fsm.state !== "FAILED" && this.fsm.state !== "COMPLETED") {
+        this.safeTransition("PAUSED", "Single AI step completed");
+      }
+      this.persistCheckpoint();
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+
     if (
       !this.lab ||
       this.plannedPageSignature !== this.lab.pageSignature ||
@@ -587,7 +617,17 @@ export class AutomationEngine {
           continue;
         }
 
-        // Analyze & plan current page whenever the visible page changes or hasn't been planned yet
+        // TRUE MULTIMODAL AI AGENT LOOP (when user configures Gemini / OpenAI-compatible / Ollama Vision)
+        if (this.isMultimodalAgentActive()) {
+          const keepGoing = await this.executeMultimodalAgentTurn(false);
+          if (!keepGoing || this.stopRequested || this.pauseRequested) {
+            break;
+          }
+          await this.interruptibleSleep(350);
+          continue;
+        }
+
+        // Fallback deterministic + RapidOCR engine (offline default)
         const currentPageTasks =
           this.plannedPageSignature === snap.pageSignature
             ? this.tasks.filter((t) => t.instructionPage === snap.currentPage)
@@ -1472,7 +1512,457 @@ export class AutomationEngine {
     await sleep(160);
   }
 
-  private async captureDesktopFrame(): Promise<{
+  private isMultimodalAgentActive(): boolean {
+    if (!this.backendHealth.connected || !this.settings.backendToken) return false;
+    const cfg = this.settings.aiConfig;
+    if (cfg.provider === "local_deterministic") return false;
+    if (cfg.provider === "local_vision_http") return Boolean(cfg.apiBase && cfg.model);
+    if (cfg.provider === "gemini_compatible") return Boolean(cfg.externalAiEnabled && cfg.apiKey);
+    if (cfg.provider === "openai_compatible") {
+      const isLocal = cfg.apiBase.startsWith("http://127.0.0.1") || cfg.apiBase.startsWith("http://localhost");
+      return Boolean(isLocal || (cfg.externalAiEnabled && cfg.apiKey));
+    }
+    return false;
+  }
+
+  private mapAgentActionToProposalType(kind: AgentNextActionResponse["action"]): ActionType {
+    switch (kind) {
+      case "click_guest":
+        return "click";
+      case "double_click_guest":
+        return "double_click";
+      case "right_click_guest":
+        return "right_click";
+      case "type_guest":
+        return "run_command";
+      case "key_combo_guest":
+        return "key_combo";
+      case "scroll_guest":
+        return "scroll";
+      case "select_vm":
+        return "select_vm";
+      case "fill_instruction_input":
+        return "fill_instruction_input";
+      case "click_dom":
+        return "click_dom";
+      case "click_verify":
+        return "verify_lab_checks";
+      case "navigate_next":
+        return "navigate_next";
+      case "wait":
+        return "wait";
+      default:
+        return "pause_for_user";
+    }
+  }
+
+  /**
+   * Executes one full OBSERVE -> REASON (Multimodal Vision LLM) -> VALIDATE -> EXECUTE -> VERIFY turn.
+   * Works across ANY Cengage MindTap / Skillable lab (Windows, Linux, GUIs, Terminals, Textboxes, Verify gates).
+   */
+  private async executeMultimodalAgentTurn(bypassAssistedPrompt: boolean): Promise<boolean> {
+    if (!this.boundTabId) return false;
+
+    this.safeTransition("ANALYZING", "Observing live VM and instructions");
+    this.emitSnapshot();
+
+    const snap = await this.refreshActiveLab(this.boundTabId);
+    if (!snap || !snap.supported) return false;
+
+    // Auto-expand collapsed Skillable hints once per page signature so the AI sees all official commands
+    if (!this.expandedHintPages.has(snap.pageSignature)) {
+      try {
+        const exp = await this.sendToTab<{ ok: boolean; expanded?: number }>(this.boundTabId, {
+          type: "EXPAND_INSTRUCTION_HINTS",
+        });
+        if (exp?.expanded && exp.expanded > 0) {
+          await this.interruptibleSleep(300);
+          await this.refreshActiveLab(this.boundTabId);
+          this.addLog("Expanded hints", `${exp.expanded} hint panel(s)`, "info");
+        }
+      } catch {
+        // non-fatal
+      }
+      if (this.lab) this.expandedHintPages.add(this.lab.pageSignature);
+    }
+
+    const lab = this.lab;
+    if (!lab) return false;
+    this.pagesProcessed.add(lab.currentPage);
+
+    const frame = await this.captureDesktopFrame(true);
+    const surfaceCrop =
+      frame && frame.isFullTab && lab.desktopSurface.detected
+        ? computeSurfaceCropInScreenshot(lab.desktopSurface, frame.width, frame.height)
+        : null;
+
+    const codeBlocks = lab.instructionBlocks
+      .filter((b) => b.isCode || b.isTypeText)
+      .map((b) => ({
+        order: b.order,
+        text: b.text,
+        native_type_button_selector: b.nativeTypeButtonSelector ?? null,
+      }));
+
+    const textInputs = lab.instructionBlocks
+      .filter((b) => b.isTextInput)
+      .map((b) => ({
+        order: b.order,
+        prompt: b.text,
+        selector: b.selector ?? null,
+        current_value: b.inputValue ?? "",
+      }));
+
+    this.safeTransition("PLANNING", `Vision AI (${this.settings.aiConfig.model}) reasoning`);
+    this.emitSnapshot();
+
+    const decision = await this.backend.requestAgentNextAction({
+      lab_title: lab.labTitle,
+      page_number: lab.currentPage,
+      total_pages: lab.totalPages,
+      has_next_page: lab.hasNextPage,
+      active_vm: lab.activeVm,
+      available_vms: lab.availableVms.map((v) => v.name),
+      instructions_text: lab.instructionText,
+      code_blocks: codeBlocks,
+      text_inputs: textInputs,
+      check_your_work: (lab.checkYourWork ?? {}) as unknown as Record<string, unknown>,
+      screenshot_base64: frame?.dataUrl ?? null,
+      surface_crop: surfaceCrop,
+      recent_history: this.agentHistory.slice(-12),
+    });
+
+    this.lastAiReasoning = decision.reasoning;
+    if (decision.observed_ocr_tail) {
+      this.screenState = /root@|@kali|labuser@|powershell|c:\\/i.test(decision.observed_ocr_tail)
+        ? "terminal_active"
+        : this.screenState;
+    }
+
+    const mappedAction = this.mapAgentActionToProposalType(decision.action);
+    const liveTask: StructuredTask = {
+      taskId: `ai-${Date.now().toString(36)}`,
+      instructionPage: lab.currentPage,
+      originalInstruction: decision.reasoning,
+      targetVm: decision.vm_name || decision.machine || lab.activeVm,
+      requiredApplication: decision.provider_used,
+      requiredAction: mappedAction,
+      targetElement: decision.target,
+      inputValue: decision.text ?? decision.vm_name ?? undefined,
+      expectedResult: decision.expected_result || decision.reasoning,
+      verificationMethod: "multimodal_vision_agent",
+      dependencies: [],
+      status: "in_progress",
+      retryCount: 0,
+      confidence: decision.confidence,
+      requiresConfirmation: decision.requires_confirmation,
+      isOptional: false,
+      domSelector: decision.dom_selector ?? undefined,
+      nativeTypeButtonSelector: decision.native_type_button_selector ?? undefined,
+    };
+
+    this.tasks.push(liveTask);
+    this.currentTaskId = liveTask.taskId;
+    this.emitSnapshot();
+
+    // Handle terminal / pause actions cleanly
+    if (decision.action === "pause_for_user") {
+      liveTask.status = "needs_review";
+      this.lastError = decision.reasoning;
+      this.recommendedSolution = "Review the live VM state and click Resume or Next Step when ready.";
+      this.safeTransition("NEEDS_USER_INPUT", decision.reasoning);
+      this.addLog("AI requested input", decision.target, "warning", decision.reasoning);
+      return false;
+    }
+
+    if (decision.action === "done_page") {
+      liveTask.status = "verified";
+      this.addLog("Page completed", `Page ${lab.currentPage}`, "verified", decision.reasoning);
+      if (!lab.hasNextPage) {
+        this.safeTransition("COMPLETED", "All authorized lab pages completed");
+        this.generateReport();
+        return false;
+      }
+      // Advance to next page cleanly if Check Your Work is clear
+      const cyw = lab.checkYourWork;
+      if (cyw?.hasVerifyButton && cyw.total > 0 && cyw.passed < cyw.total) {
+        this.lastError = `Cannot advance: ${cyw.uncheckedLabels.length} Check Your Work item(s) still unchecked.`;
+        this.safeTransition("NEEDS_USER_INPUT", this.lastError);
+        return false;
+      }
+      await this.sendToTab(this.boundTabId, {
+        type: "EXECUTE_DOM_CLICK",
+        selector: "[data-labpilot='next-page'], #nextPageBtn",
+        semanticTarget: "next-page",
+      });
+      await this.interruptibleSleep(700);
+      return true;
+    }
+
+    // Loop guard: prevent infinite identical retries
+    const fingerprint = `${decision.action}|${decision.target}|${decision.text ?? ""}|${decision.vm_name ?? ""}|${decision.norm_x ?? ""}|${decision.norm_y ?? ""}`;
+    if (fingerprint === this.lastAgentFingerprint && decision.action !== "wait") {
+      this.repeatedAgentCount += 1;
+      if (this.repeatedAgentCount >= 3) {
+        liveTask.status = "failed";
+        this.lastError = `AI agent proposed the same action 3 times without progress: ${decision.action} -> ${decision.target}`;
+        this.recommendedSolution = "Inspect the VM screen, adjust manually if needed, and click Resume.";
+        this.safeTransition("NEEDS_USER_INPUT", "Loop guard triggered");
+        this.addLog("Loop guard paused", decision.target, "warning", this.lastError);
+        return false;
+      }
+    } else {
+      this.lastAgentFingerprint = fingerprint;
+      this.repeatedAgentCount = 1;
+    }
+
+    // Validate safety + honor Assisted / Observation / Confirmation modes
+    const surface = lab.desktopSurface;
+    const mappedCoords =
+      typeof decision.norm_x === "number" && typeof decision.norm_y === "number" && surface.detected
+        ? mapNormalizedGuestPointToCdpViewport(decision.norm_x, decision.norm_y, surface)
+        : undefined;
+
+    const proposal: ActionProposal = {
+      action: mappedAction,
+      target: decision.target,
+      machine: liveTask.targetVm,
+      inputValue: liveTask.inputValue,
+      expectedResult: liveTask.expectedResult,
+      confidence: decision.confidence,
+      requiresConfirmation: decision.requires_confirmation,
+      rationale: decision.reasoning,
+      targetCoords: mappedCoords,
+    };
+
+    const validation = validateActionProposal(proposal, surface);
+    if (!validation.valid) {
+      liveTask.status = "failed";
+      liveTask.errorInfo = validation.errors.join("; ");
+      this.lastError = liveTask.errorInfo;
+      this.safeTransition("NEEDS_USER_INPUT", "Safety validator blocked AI proposal");
+      this.addLog("Blocked AI action", decision.target, "failed", liveTask.errorInfo);
+      return false;
+    }
+
+    if (this.mode === "OBSERVATION_REVIEW") {
+      liveTask.status = "pending";
+      this.safeTransition("PAUSED", "Observation mode: AI recommendation ready");
+      return false;
+    }
+
+    const needsApproval =
+      !bypassAssistedPrompt &&
+      (this.mode === "ASSISTED_AUTOMATION" || validation.requiresConfirmation || decision.requires_confirmation);
+
+    if (needsApproval) {
+      this.pendingProposal = proposal;
+      this.pendingApprovalReason = validation.requiresConfirmation
+        ? "Confirmation required for sensitive or irreversible action."
+        : `Vision AI (${decision.provider_used}): ${decision.reasoning}`;
+      this.safeTransition("NEEDS_USER_INPUT", "Awaiting user approval");
+      this.emitSnapshot();
+
+      const approved = await new Promise<boolean>((resolve) => {
+        this.approvalResolver = resolve;
+      });
+      this.pendingProposal = null;
+      this.pendingApprovalReason = null;
+
+      if (!approved || this.stopRequested) {
+        liveTask.status = "pending";
+        if (!this.stopRequested) this.safeTransition("PAUSED", "AI action not approved");
+        return false;
+      }
+    }
+
+    // Execute the validated multimodal AI action
+    this.safeTransition("EXECUTING", `${decision.action}: ${decision.target}`);
+    this.emitSnapshot();
+
+    let outcomeSummary = "Executed";
+    let ok = true;
+
+    try {
+      switch (decision.action) {
+        case "wait":
+          await this.interruptibleSleep(decision.wait_ms || 1500);
+          outcomeSummary = `Waited ${decision.wait_ms || 1500}ms`;
+          break;
+
+        case "click_guest":
+        case "double_click_guest":
+        case "right_click_guest": {
+          if (!surface.detected) throw new Error("Virtual desktop surface not detected.");
+          await this.cdp.attach(this.boundTabId);
+          const pt = mapNormalizedGuestPointToCdpViewport(decision.norm_x ?? 0.5, decision.norm_y ?? 0.5, surface);
+          await this.highlightIfEnabled(pt.x, pt.y, decision.target);
+          await this.cdp.click(pt.x, pt.y, {
+            button: decision.action === "right_click_guest" ? "right" : "left",
+            clickCount: decision.action === "double_click_guest" ? 2 : 1,
+          });
+          await this.interruptibleSleep(450);
+          outcomeSummary = `Clicked (${pt.x}, ${pt.y})`;
+          break;
+        }
+
+        case "scroll_guest": {
+          if (!surface.detected) throw new Error("Virtual desktop surface not detected.");
+          await this.cdp.attach(this.boundTabId);
+          const pt = mapNormalizedGuestPointToCdpViewport(decision.norm_x ?? 0.5, decision.norm_y ?? 0.5, surface);
+          await this.cdp.scroll(pt.x, pt.y, 0, decision.delta_y ?? 300);
+          await this.interruptibleSleep(350);
+          outcomeSummary = `Scrolled deltaY=${decision.delta_y ?? 300}`;
+          break;
+        }
+
+        case "key_combo_guest": {
+          await this.cdp.attach(this.boundTabId);
+          const keys = decision.keys.length > 0 ? decision.keys : ["Enter"];
+          await this.cdp.pressKeyCombo(keys);
+          await this.interruptibleSleep(450);
+          outcomeSummary = `Pressed ${keys.join("+")}`;
+          break;
+        }
+
+        case "type_guest": {
+          if (!surface.detected) throw new Error("Virtual desktop surface not detected.");
+          await this.cdp.attach(this.boundTabId);
+          const pt = mapNormalizedGuestPointToCdpViewport(decision.norm_x ?? 0.45, decision.norm_y ?? 0.45, surface);
+          await this.highlightIfEnabled(pt.x, pt.y, decision.target);
+          await this.cdp.click(pt.x, pt.y);
+          await this.interruptibleSleep(150);
+
+          const textVal = decision.text ?? "";
+          let usedNative = false;
+          if (decision.native_type_button_selector) {
+            const btnRes = await this.sendToTab<{ ok: boolean }>(this.boundTabId, {
+              type: "EXECUTE_DOM_CLICK",
+              selector: decision.native_type_button_selector,
+            }).catch(() => ({ ok: false }));
+            if (btnRes?.ok) {
+              usedNative = true;
+              const estMs = Math.min(15000, Math.max(850, textVal.length * 34));
+              await this.interruptibleSleep(estMs);
+              await this.waitForDesktopToStabilize(6000);
+            }
+          }
+          if (!usedNative && textVal) {
+            await this.cdp.typeText(textVal, 32);
+          }
+          if (decision.press_enter) {
+            await this.interruptibleSleep(130);
+            await this.cdp.pressKey("Enter");
+            const settle = textVal.includes("\n") || textVal.length > 100 ? 1800 : 850;
+            await this.interruptibleSleep(settle);
+            await this.waitForDesktopToStabilize(5000);
+          }
+          outcomeSummary = usedNative ? "Typed via native Skillable button" : "Typed via CDP";
+          break;
+        }
+
+        case "select_vm": {
+          const vmTarget = decision.vm_name || decision.target;
+          const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+            type: "SELECT_VM",
+            vmName: vmTarget,
+          });
+          if (!res?.ok) throw new Error(res?.error || `Failed to switch VM to ${vmTarget}`);
+          await this.interruptibleSleep(1400);
+          outcomeSummary = `Switched VM to ${vmTarget}`;
+          break;
+        }
+
+        case "fill_instruction_input": {
+          if (!decision.dom_selector || !decision.text) {
+            throw new Error("Missing dom_selector or observed value for fill_instruction_input.");
+          }
+          const res = await this.sendToTab<{ ok: boolean; value?: string; error?: string }>(this.boundTabId, {
+            type: "FILL_INSTRUCTION_INPUT",
+            selector: decision.dom_selector,
+            value: decision.text,
+          });
+          if (!res?.ok) throw new Error(res?.error || "Failed to fill instruction textbox.");
+          outcomeSummary = `Filled textbox with '${decision.text}'`;
+          break;
+        }
+
+        case "click_dom": {
+          const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+            type: "EXECUTE_DOM_CLICK",
+            selector: decision.dom_selector || "",
+            semanticTarget: decision.semantic_target ?? undefined,
+          });
+          if (!res?.ok) throw new Error(res?.error || `DOM click failed for ${decision.target}`);
+          await this.interruptibleSleep(450);
+          outcomeSummary = `Clicked DOM ${decision.semantic_target || decision.target}`;
+          break;
+        }
+
+        case "click_verify": {
+          const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+            type: "CLICK_VERIFY_BUTTON",
+          });
+          if (!res?.ok) throw new Error(res?.error || "Verify button not found.");
+          await this.interruptibleSleep(3500);
+          const after = await this.refreshActiveLab(this.boundTabId);
+          const cyw = after?.checkYourWork;
+          if (cyw && cyw.total > 0) {
+            ok = cyw.uncheckedLabels.length === 0;
+            outcomeSummary = `Verify result: ${cyw.passed}/${cyw.total} passed` + (ok ? "" : ` (unmet: ${cyw.uncheckedLabels.join("; ")})`);
+          } else {
+            outcomeSummary = "Clicked Verify";
+          }
+          break;
+        }
+
+        case "navigate_next": {
+          const beforeSig = lab.pageSignature;
+          const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+            type: "EXECUTE_DOM_CLICK",
+            selector: decision.dom_selector || "[data-labpilot='next-page'], #nextPageBtn",
+            semanticTarget: "next-page",
+          });
+          if (!res?.ok) throw new Error(res?.error || "Next button not found.");
+          await this.interruptibleSleep(600);
+          const after = await this.refreshActiveLab(this.boundTabId);
+          ok = Boolean(after && (after.currentPage > lab.currentPage || after.pageSignature !== beforeSig));
+          outcomeSummary = ok ? `Advanced to page ${after?.currentPage}` : "Page did not advance";
+          break;
+        }
+      }
+    } catch (err) {
+      ok = false;
+      outcomeSummary = redactSensitiveText(err instanceof Error ? err.message : String(err));
+    }
+
+    liveTask.status = ok ? "verified" : "failed";
+    liveTask.observedEvidence = outcomeSummary;
+    if (!ok) liveTask.errorInfo = outcomeSummary;
+
+    this.agentHistory.push({
+      action: decision.action,
+      target: decision.target,
+      input_value: decision.text ? redactSensitiveText(decision.text) : decision.vm_name,
+      outcome: outcomeSummary,
+      verified: ok,
+    });
+    if (this.agentHistory.length > 30) {
+      this.agentHistory = this.agentHistory.slice(-30);
+    }
+
+    this.addLog(
+      `AI ${decision.action}`,
+      decision.target,
+      ok ? "verified" : "warning",
+      `${outcomeSummary} — ${decision.reasoning}`
+    );
+    this.persistCheckpoint();
+    this.emitSnapshot();
+    return true;
+  }
+
+  private async captureDesktopFrame(allowAttachForIframe = false): Promise<{
     dataUrl: string;
     width: number;
     height: number;
@@ -1498,13 +1988,22 @@ export class AutomationEngine {
       // Fall through to CDP full-tab screenshot
     }
 
+    if (allowAttachForIframe && !this.cdp.isAttached && this.lab?.desktopSurface.detected) {
+      try {
+        await this.cdp.attach(this.boundTabId);
+      } catch {
+        // Unable to attach CDP
+      }
+    }
+
     if (this.cdp.isAttached) {
       try {
         const dataUrl = await this.cdp.captureScreenshotPng();
+        const dpr = this.lab?.desktopSurface.devicePixelRatio || 1;
         return {
           dataUrl,
-          width: this.lab?.desktopSurface.viewportWidth ?? 1280,
-          height: this.lab?.desktopSurface.viewportHeight ?? 800,
+          width: Math.round((this.lab?.desktopSurface.viewportWidth ?? 1280) * dpr),
+          height: Math.round((this.lab?.desktopSurface.viewportHeight ?? 800) * dpr),
           isFullTab: true,
         };
       } catch {

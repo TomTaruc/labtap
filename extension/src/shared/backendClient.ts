@@ -1,4 +1,10 @@
-import type { AiProviderConfig, BackendHealthStatus } from "./types";
+import type {
+  AgentHistoryItem,
+  AgentNextActionResponse,
+  AiProviderConfig,
+  BackendHealthStatus,
+  BoundingBox,
+} from "./types";
 
 export class BackendClient {
   private baseUrl: string;
@@ -224,6 +230,28 @@ export class BackendClient {
         timeout_seconds: cfg.timeoutSeconds,
       },
       timeoutMs: Math.max(5000, cfg.timeoutSeconds * 1000),
+    });
+  }
+
+  async requestAgentNextAction(payload: {
+    lab_title: string;
+    page_number: number;
+    total_pages: number;
+    has_next_page: boolean;
+    active_vm: string;
+    available_vms: string[];
+    instructions_text: string;
+    code_blocks: Array<Record<string, unknown>>;
+    text_inputs: Array<Record<string, unknown>>;
+    check_your_work: Record<string, unknown>;
+    screenshot_base64?: string | null;
+    surface_crop?: BoundingBox | null;
+    recent_history: AgentHistoryItem[];
+  }): Promise<AgentNextActionResponse> {
+    return this.request<AgentNextActionResponse>("/agent/next-action", {
+      method: "POST",
+      body: payload,
+      timeoutMs: 45000,
     });
   }
 }

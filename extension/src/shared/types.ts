@@ -228,12 +228,59 @@ export interface BackendHealthStatus {
 }
 
 export interface AiProviderConfig {
-  provider: "local_deterministic" | "local_vision_http" | "gemini_compatible";
+  provider: "local_deterministic" | "local_vision_http" | "gemini_compatible" | "openai_compatible";
   externalAiEnabled: boolean;
   model: string;
   apiBase: string;
   apiKey: string;
   timeoutSeconds: number;
+}
+
+export type AgentActionKind =
+  | "click_guest"
+  | "double_click_guest"
+  | "right_click_guest"
+  | "type_guest"
+  | "key_combo_guest"
+  | "scroll_guest"
+  | "select_vm"
+  | "fill_instruction_input"
+  | "click_dom"
+  | "click_verify"
+  | "navigate_next"
+  | "wait"
+  | "done_page"
+  | "pause_for_user";
+
+export interface AgentHistoryItem {
+  action: string;
+  target: string;
+  input_value?: string | null;
+  outcome: string;
+  verified: boolean;
+}
+
+export interface AgentNextActionResponse {
+  action: AgentActionKind;
+  reasoning: string;
+  target: string;
+  machine: string;
+  norm_x?: number | null;
+  norm_y?: number | null;
+  text?: string | null;
+  press_enter: boolean;
+  keys: string[];
+  delta_y?: number | null;
+  vm_name?: string | null;
+  dom_selector?: string | null;
+  semantic_target?: string | null;
+  native_type_button_selector?: string | null;
+  wait_ms: number;
+  expected_result: string;
+  confidence: number;
+  requires_confirmation: boolean;
+  provider_used: string;
+  observed_ocr_tail: string;
 }
 
 export interface ExtensionSettings {
@@ -276,6 +323,7 @@ export interface EngineSnapshot {
   pendingProposal: ActionProposal | null;
   pendingApprovalReason: string | null;
   screenState: string;
+  lastAiReasoning?: string | null;
   backend: BackendHealthStatus;
   logs: ActivityLogEntry[];
   lastError: string | null;

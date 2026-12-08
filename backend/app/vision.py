@@ -24,6 +24,28 @@ def decode_base64_image(data: str) -> np.ndarray:
     return cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
 
 
+def crop_base64_image(data: str, crop: BoundingBox | None, max_width: int = 1280) -> tuple[np.ndarray, str]:
+    """Crop a screenshot to the virtual desktop surface and return (OpenCV BGR, clean base64 PNG)."""
+    img_bgr = decode_base64_image(data)
+    h, w = img_bgr.shape[:2]
+    if crop is not None and crop.width >= 32 and crop.height >= 32:
+        x1 = max(0, min(w - 1, int(round(crop.x))))
+        y1 = max(0, min(h - 1, int(round(crop.y))))
+        x2 = max(x1 + 1, min(w, int(round(crop.x + crop.width))))
+        y2 = max(y1 + 1, min(h, int(round(crop.y + crop.height))))
+        img_bgr = img_bgr[y1:y2, x1:x2]
+
+    ch, cw = img_bgr.shape[:2]
+    if cw > max_width:
+        scale = max_width / float(cw)
+        img_bgr = cv2.resize(img_bgr, (max_width, max(1, int(round(ch * scale)))), interpolation=cv2.INTER_AREA)
+
+    rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="PNG", optimize=True)
+    return img_bgr, base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 def compute_visual_change_ratio(before_bgr: np.ndarray, after_bgr: np.ndarray) -> float:
     """Return fraction of pixels [0.0, 1.0] that meaningfully changed between frames."""
     if before_bgr.shape != after_bgr.shape:

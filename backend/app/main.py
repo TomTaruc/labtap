@@ -16,6 +16,8 @@ from .ai_provider import AiProviderManager
 from .config import BACKEND_VERSION, MIN_EXTENSION_VERSION, Settings, get_settings
 from .database import ExecutionDatabase
 from .models import (
+    AgentNextActionRequest,
+    AgentNextActionResponse,
     AiProviderConfigRequest,
     AiProviderTestResponse,
     InstructionParseRequest,
@@ -36,7 +38,7 @@ from .ocr import LocalOcrEngine
 from .parser import InstructionParserAndPlanner
 from .security import is_origin_allowed, redact_text, verify_bearer_token
 from .session_manager import SessionManager
-from .vision import ComputerVisionEngine, decode_base64_image
+from .vision import ComputerVisionEngine, crop_base64_image, decode_base64_image
 
 logging.basicConfig(
     level=logging.INFO,
@@ -139,6 +141,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
                 "/tasks/verify",
                 "/ai/configure",
                 "/ai/test-connection",
+                "/agent/next-action",
                 "/ws/status",
                 "/shutdown",
             ],
@@ -257,6 +260,32 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
     @app.post("/ai/test-connection", response_model=AiProviderTestResponse, dependencies=[Depends(verify_bearer_token)])
     async def ai_test_connection(req: AiProviderConfigRequest | None = None) -> AiProviderTestResponse:
         return await ai_manager.test_connection(req)
+
+    @app.post("/agent/next-action", response_model=AgentNextActionResponse, dependencies=[Depends(verify_bearer_token)])
+    async def agent_next_action(req: AgentNextActionRequest) -> AgentNextActionResponse:
+        cropped_b64: str | None = None
+        ocr_text = ""
+        if req.screenshot_base64:
+            try:
+                img_bgr, cropped_b64 = crop_base64_image(req.screenshot_base64, req.surface_crop)
+                if ocr_engine.available:
+                    _, ocr_text, _ = ocr_engine.extract(img_bgr, redact_sensitive=False)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Screenshot processing failed: {redact_text(str(exc))}") from exc
+
+        try:
+            decision = await ai_manager.decide_next_action(req, cropped_b64, ocr_text)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=redact_text(str(exc))) from exc
+
+        await session_manager.record_progress(
+            "agent_decision",
+            "ok",
+            decision.target,
+            f"{decision.action.value}: {decision.reasoning}",
+            page_number=req.page_number,
+        )
+        return decision
 
     @app.post("/shutdown", dependencies=[Depends(verify_bearer_token)])
     async def shutdown_server() -> dict[str, Any]:

@@ -342,3 +342,102 @@ def test_kali_terminal_with_last_login_and_sudo_prompt_not_login_screen(client: 
     res = client.post("/vision/analyze", headers=auth_headers, json={"image_base64": b64, "run_ocr": True}).json()
     assert res["is_login_screen"] is False
     assert res["screen_state"] == "terminal_active"
+
+
+def test_agent_next_action_surface_crop_and_verify_safety_gate(
+    client: TestClient, auth_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+    from app.vision import crop_base64_image
+    from app.models import BoundingBox
+
+    # 1. Verify surface crop isolates only the left-side VM area
+    full_tab = _make_image_b64(1200, 700, bg=(20, 20, 20))
+    cropped_bgr, cropped_b64 = crop_base64_image(full_tab, BoundingBox(x=10, y=40, width=600, height=500))
+    assert cropped_bgr.shape[1] == 600
+    assert cropped_bgr.shape[0] == 500
+    assert len(cropped_b64) > 50
+
+    # 2. Configure Gemini provider with explicit opt-in
+    cfg_resp = client.post(
+        "/ai/configure",
+        headers=auth_headers,
+        json={
+            "provider": "gemini_compatible",
+            "external_ai_enabled": True,
+            "model": "gemini-2.5-flash",
+            "api_key": "AIzaSyFakeUnitTestKey1234567890",
+            "timeout_seconds": 15,
+        },
+    )
+    assert cfg_resp.status_code == 200
+    assert cfg_resp.json()["multimodal_agent_ready"] is True
+
+    # 3. Mock Gemini returning premature navigate_next while 2/4 Check Your Work items are unchecked
+    class _FakeResp:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {
+                                    "text": '{"action":"navigate_next","reasoning":"Moving to next page","target":"Next button","machine":"instructions_pane","expected_result":"Page advances","confidence":0.95,"requires_confirmation":false}'
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+
+    async def _fake_post(self, url, *args, **kwargs):
+        return _FakeResp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _fake_post)
+
+    agent_resp = client.post(
+        "/agent/next-action",
+        headers=auth_headers,
+        json={
+            "lab_title": "CINV-003",
+            "page_number": 2,
+            "total_pages": 3,
+            "has_next_page": True,
+            "active_vm": "KaliLinux",
+            "available_vms": ["KaliLinux", "Linux01"],
+            "instructions_text": "Enroll Linux01 and verify all checks.",
+            "check_your_work": {
+                "has_verify_button": True,
+                "total": 4,
+                "passed": 2,
+                "unchecked_labels": ["Verify wazuh-agent is running"],
+            },
+            "screenshot_base64": full_tab,
+            "surface_crop": {"x": 10, "y": 40, "width": 600, "height": 500},
+            "recent_history": [],
+        },
+    )
+    assert agent_resp.status_code == 200
+    body = agent_resp.json()
+    # Hard safety gate MUST convert premature navigate_next into click_verify!
+    assert body["action"] == "click_verify"
+    assert "safety gate" in body["reasoning"].lower()
+    assert body["provider_used"] == "gemini_compatible:gemini-2.5-flash"
+
+    # 4. Verify OpenAI-compatible opt-in guard
+    oai_guard = client.post(
+        "/ai/test-connection",
+        headers=auth_headers,
+        json={
+            "provider": "openai_compatible",
+            "external_ai_enabled": False,
+            "api_base": "https://api.openai.com/v1",
+            "model": "gpt-4o-mini",
+            "api_key": "sk-fake",
+        },
+    ).json()
+    assert oai_guard["ok"] is False
+    assert "disabled" in oai_guard["message"].lower()

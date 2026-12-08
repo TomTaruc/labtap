@@ -307,6 +307,14 @@ export const App: React.FC = () => {
                 </span>
                 <span className="lp-k">Expected Result</span>
                 <span className="lp-v-wrap">{currentTask.expectedResult}</span>
+                {snapshot.lastAiReasoning && (
+                  <>
+                    <span className="lp-k">AI Reasoning</span>
+                    <span className="lp-v-wrap" style={{ color: "#1557b0" }}>
+                      {snapshot.lastAiReasoning}
+                    </span>
+                  </>
+                )}
                 <span className="lp-k">Verification</span>
                 <span className="lp-v-wrap">
                   {currentTask.observedEvidence || currentTask.verificationMethod}
