@@ -352,13 +352,17 @@ class AiProviderManager:
             "recent_action_history": [h.model_dump() for h in req.recent_history[-12:]],
         }
 
+        is_local_ollama = self.provider == "local_vision_http"
+        inst_limit = 4000 if is_local_ollama else 7500
+        ocr_limit = 1600 if is_local_ollama else 2600
+
         return (
             "=== LAB STATE & STRUCTURED CONTROLS ===\n"
             + json.dumps(payload_summary, indent=2)
             + "\n\n=== FULL VISIBLE INSTRUCTIONS (INCLUDING EXPANDED HINTS) ===\n"
-            + safe_instructions[:7500]
+            + safe_instructions[:inst_limit]
             + "\n\n=== EXACT LOCAL OCR TEXT FROM ACTIVE VM SCREEN ===\n"
-            + (safe_ocr[-2600:] if safe_ocr else "(no OCR text detected)")
+            + (safe_ocr[-ocr_limit:] if safe_ocr else "(no OCR text detected)")
             + "\n\nChoose the SINGLE smallest, safest, most accurate next action to progress this lab. Return ONLY JSON."
         )
 
@@ -440,7 +444,7 @@ class AiProviderManager:
                     "model": self.local_vision_model,
                     "format": "json",
                     "stream": False,
-                    "options": {"temperature": 0.1},
+                    "options": {"temperature": 0.1, "num_ctx": 8192},
                     "messages": [
                         {"role": "system", "content": AGENT_SYSTEM_PROMPT},
                         msg,
@@ -453,7 +457,7 @@ class AiProviderManager:
                     "prompt": user_prompt,
                     "format": "json",
                     "stream": False,
-                    "options": {"temperature": 0.1},
+                    "options": {"temperature": 0.1, "num_ctx": 8192},
                 }
                 if cropped_image_b64:
                     payload["images"] = [cropped_image_b64]
