@@ -70,22 +70,25 @@ export class BackendClient {
       }>("/health", { method: "GET", timeoutMs: 4000, requireAuth: false });
 
       let visionProvider = "local_deterministic";
+      let authenticated = false;
       if (this.token) {
         try {
           const cap = await this.request<{ ai_provider?: { provider?: string } }>("/capabilities", {
             method: "GET",
             timeoutMs: 4000,
           });
+          authenticated = true;
           if (cap.ai_provider?.provider) {
             visionProvider = cap.ai_provider.provider;
           }
         } catch {
-          // Token may not be configured yet; health still verified
+          authenticated = false;
         }
       }
 
       return {
         connected: health.status === "ok",
+        authenticated,
         url: this.baseUrl,
         version: health.version ?? null,
         ocrAvailable: Boolean(health.ocr_available),
@@ -93,7 +96,7 @@ export class BackendClient {
         opencvAvailable: Boolean(health.opencv_available),
         visionProvider,
         lastCheckedAt: now,
-        error: null,
+        error: authenticated ? null : "Backend token missing or invalid — paste token from backend/.labpilot_token in Settings.",
       };
     } catch (err) {
       return {

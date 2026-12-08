@@ -214,11 +214,20 @@ export const App: React.FC = () => {
           </div>
         </section>
 
-        {/* LOCAL BACKEND OFFLINE NOTICE */}
-        {!snapshot.backend.connected && (
+        {/* LOCAL BACKEND OFFLINE OR UNATHENTICATED NOTICE */}
+        {(!snapshot.backend.connected || snapshot.backend.authenticated === false) && (
           <div className="lp-banner" style={{ background: "#fef7e0", borderColor: "#fde293", color: "#8a4b00" }}>
-            <strong>Local CV/OCR Backend Offline.</strong> Start <code>scripts\start-backend.bat</code> and paste the
-            token from <code>backend\.labpilot_token</code> in Settings for terminal OCR &amp; auto-answering.
+            {!snapshot.backend.connected ? (
+              <>
+                <strong>Local CV/OCR Backend Offline.</strong> Start <code>scripts\start-backend.bat</code> and paste
+                the token from <code>backend\.labpilot_token</code> in Settings for terminal OCR &amp; auto-answering.
+              </>
+            ) : (
+              <>
+                <strong>Backend Auth Token Required.</strong> Open <strong>Settings (⚙)</strong> and paste the token
+                from <code>backend\.labpilot_token</code> so OCR &amp; terminal error verification are active.
+              </>
+            )}
           </div>
         )}
 

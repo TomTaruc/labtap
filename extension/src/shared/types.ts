@@ -202,6 +202,7 @@ export interface ActivityLogEntry {
 
 export interface BackendHealthStatus {
   connected: boolean;
+  authenticated?: boolean;
   url: string;
   version: string | null;
   ocrAvailable: boolean;

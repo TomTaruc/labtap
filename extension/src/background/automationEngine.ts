@@ -928,23 +928,31 @@ export class AutomationEngine {
         return;
       }
 
-      // 2. Universal Guest OS Search & Launch via CDP (works on Windows Hyper-V & Linux VMs without hardcoded icon positions!)
+      // 2. Universal Guest OS Search & Launch via CDP (Windows VMs only — never send Ctrl+Esc to Linux console terminals!)
       const vmInfo = this.lab.availableVms.find((v) => v.name.toLowerCase() === task.targetVm.toLowerCase());
+      const isLinuxVm = vmInfo?.osType === "linux" || /kali|linux|ubuntu|centos/i.test(`${this.lab.activeVm} ${task.targetVm}`);
       const focusPt = mapNormalizedGuestPointToCdpViewport(0.5, 0.5, surface);
       await this.highlightIfEnabled(focusPt.x, focusPt.y, `Launch ${task.requiredApplication}`);
       await this.cdp.click(focusPt.x, focusPt.y);
       await sleep(150);
 
       const appQuery = (task.inputValue || task.requiredApplication || task.targetElement || "").trim();
-      if (vmInfo?.osType === "linux" && /terminal|bash/i.test(appQuery)) {
-        await this.cdp.pressKeyCombo(["Control", "Alt", "t"]);
+      if (isLinuxVm) {
+        if (/terminal|bash/i.test(appQuery)) {
+          // Console-only Linux VMs (like KaliLinux) already have terminal active; do not type app names into bash!
+          return;
+        }
+        return;
+      }
+
+      if (!appQuery || /skillable|settings/i.test(appQuery) && !/windows\s+settings/i.test(appQuery)) {
         return;
       }
 
       // Control+Escape reliably opens Windows Start Menu inside Hyper-V/RDP without host OS intercepting Win key
       await this.cdp.pressKeyCombo(["Control", "Escape"]);
       await sleep(650);
-      if (appQuery && !/start\s*menu/i.test(appQuery)) {
+      if (!/start\s*menu/i.test(appQuery)) {
         await this.cdp.typeText(appQuery, 30);
         await sleep(550);
         await this.cdp.pressKey("Enter");
@@ -1019,7 +1027,7 @@ export class AutomationEngine {
       await sleep(100);
       const value = task.inputValue || "";
       if (value) {
-        await this.cdp.typeText(value, 24);
+        await this.cdp.typeText(value, 32);
         const isTerminalContext =
           task.requiredAction === "run_command" ||
           this.screenState === "terminal_active" ||
@@ -1027,8 +1035,12 @@ export class AutomationEngine {
             `${this.lab.activeVm} ${task.originalInstruction} ${value}`
           );
         if (isTerminalContext) {
-          await sleep(70);
+          await sleep(90);
           await this.cdp.pressKey("Enter");
+          // Give sudo / systemctl commands extra settle time so prompts/output appear cleanly
+          if (/^(sudo|su|systemctl)\b/i.test(value.trim())) {
+            await sleep(750);
+          }
         }
       }
       return;

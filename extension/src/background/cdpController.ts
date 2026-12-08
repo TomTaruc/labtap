@@ -289,9 +289,11 @@ export class CdpController {
 
   /**
    * Types text reliably into streamed remote desktops using character-by-character
-   * keyDown/char/keyUp (avoiding clipboard paste issues in RDP/Hyper-V canvases).
+   * keyDown/char/keyUp with explicit ShiftLeft press/release for uppercase & shifted symbols
+   * (e.g., Passw0rd!) so HTML5 RDP/VNC/Hyper-V keyboard handlers never drop Shift.
    */
-  async typeText(text: string, charDelayMs = 28): Promise<void> {
+  async typeText(text: string, charDelayMs = 32): Promise<void> {
+    const shiftSpec = SPECIAL_KEYS.Shift;
     for (const ch of text) {
       if (this.aborted) {
         throw new Error("Text typing cancelled by emergency stop.");
@@ -303,6 +305,17 @@ export class CdpController {
       const spec = this.charToKeySpec(ch);
       const isShift = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(ch);
       const modifiers = isShift ? 8 : 0;
+
+      if (isShift) {
+        this.heldKeys.push(shiftSpec);
+        await this.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown",
+          key: shiftSpec.key,
+          code: shiftSpec.code,
+          windowsVirtualKeyCode: shiftSpec.windowsVirtualKeyCode,
+          modifiers: 8,
+        });
+      }
 
       await this.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
@@ -327,6 +340,18 @@ export class CdpController {
         windowsVirtualKeyCode: spec.windowsVirtualKeyCode,
         modifiers,
       });
+
+      if (isShift) {
+        await this.send("Input.dispatchKeyEvent", {
+          type: "keyUp",
+          key: shiftSpec.key,
+          code: shiftSpec.code,
+          windowsVirtualKeyCode: shiftSpec.windowsVirtualKeyCode,
+          modifiers: 0,
+        });
+        this.heldKeys = this.heldKeys.filter((k) => k !== shiftSpec);
+      }
+
       if (charDelayMs > 0) await sleep(charDelayMs);
     }
   }

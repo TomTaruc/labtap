@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { extractCleanCommandText } from "../../src/content/instructionReader";
 import { parseInstructionsLocally } from "../../src/shared/instructionParser";
 import { planTasksLocally } from "../../src/shared/taskPlanner";
 import type { ResourceVmInfo } from "../../src/shared/types";
@@ -151,5 +152,15 @@ describe("Instruction parsing & task planning", () => {
     expect(plan.tasks[0].inputValue).toBe("sudo su");
     expect(plan.tasks[1].verificationMethod).toBe("dom_input_filled");
     expect(plan.tasks[1].domSelector).toBe("[data-labpilot-input-id='lp-in-1']");
+  });
+
+  it("strips Skillable Type/Copy button labels from <pre> code blocks cleanly", () => {
+    const pre = document.createElement("pre");
+    pre.innerHTML = `<button class="type-button">Type</button><button class="copy-button">Copy</button><code>systemctl restart wazuh-dashboard</code>`;
+    expect(extractCleanCommandText(pre)).toBe("systemctl restart wazuh-dashboard");
+
+    const plain = document.createElement("div");
+    plain.textContent = "TypeCopysystemctl status wazuh-dashboard";
+    expect(extractCleanCommandText(plain)).toBe("systemctl status wazuh-dashboard");
   });
 });

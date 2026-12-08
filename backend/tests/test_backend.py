@@ -301,3 +301,28 @@ def test_ai_provider_local_and_optin_guard(client: TestClient, auth_headers: dic
     ).json()
     assert res2["ok"] is False
     assert "disabled" in res2["message"].lower()
+
+
+def test_verify_rejects_terminal_command_errors(client: TestClient, auth_headers: dict[str, str]) -> None:
+    task = {
+        "task_id": "p1-cmd",
+        "instruction_page": 1,
+        "original_instruction": "systemctl restart wazuh-dashboard",
+        "target_vm": "KaliLinux",
+        "required_application": "Linux Terminal",
+        "required_action": "run_command",
+        "target_element": "Terminal",
+        "input_value": "systemctl restart wazuh-dashboard",
+        "expected_result": "Command executes",
+        "verification_method": "vision_visual_and_ocr",
+    }
+    res = client.post(
+        "/tasks/verify",
+        headers=auth_headers,
+        json={
+            "task": task,
+            "observed_output": "bash: TypeCopysystemctl: command not found",
+        },
+    ).json()
+    assert res["verified"] is False
+    assert "command not found" in res["reason"].lower()

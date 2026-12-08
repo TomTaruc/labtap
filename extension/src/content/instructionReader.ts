@@ -144,6 +144,31 @@ export function expandCollapsedHints(): number {
   return expanded;
 }
 
+/**
+ * Extracts clean command/code text from a Skillable <pre>, <code>, or inline Type Text chip,
+ * stripping out embedded Skillable UI buttons ("Type", "Copy", SVG icons, sr-only tooltips)
+ * so we NEVER extract garbage like "TypeCopysystemctl restart wazuh-dashboard".
+ */
+export function extractCleanCommandText(el: Element): string {
+  const attrVal = el.getAttribute("data-type-text") || el.getAttribute("data-clipboard-text");
+  if (attrVal && attrVal.trim()) {
+    return attrVal.trim();
+  }
+
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone
+    .querySelectorAll(
+      "button, svg, .copy-button, .type-button, .copyButton, .typeButton, .btn, .sr-only, .visually-hidden, .tooltip, [aria-hidden='true']"
+    )
+    .forEach((child) => child.remove());
+
+  let text = (clone.textContent || "").replace(/\u00A0/g, " ").trim();
+  // Strip any residual Skillable inline button labels ("Type", "Copy", "TypeCopy", "Type text:")
+  text = text.replace(/^(?:Type\s*Copy|Copy\s*Type|Type\s+text\s*:?|Type|Copy)(?=[A-Za-z0-9./_~$#-])/i, "").trim();
+  text = text.replace(/^(?:Type\s+Copy|Copy\s+Type)\s+/i, "").trim();
+  return text;
+}
+
 export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; rawText: string } {
   const root = getInstructionRoot();
   if (!root) {
@@ -235,8 +260,8 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       el.classList.contains("typeText") ||
       el.classList.contains("type-text")
     ) {
-      const text = (el.getAttribute("data-type-text") || el.textContent || "").trim();
-      if (!text) continue;
+      const text = extractCleanCommandText(el);
+      if (!text || /^(type|copy)$/i.test(text)) continue;
       const key = `tt:${text}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -261,13 +286,20 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
       continue;
     }
 
-    let rawTextStr = el.textContent || "";
-    if ((tag === "p" || tag === "li") && el.querySelector("code")) {
+    let rawTextStr = "";
+    if (tag === "pre" || tag === "code") {
+      rawTextStr = extractCleanCommandText(el);
+    } else if ((tag === "p" || tag === "li") && el.querySelector("code")) {
       const clone = el.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll("button, svg, .copy-button, .type-button, .sr-only").forEach((n) => n.remove());
       clone.querySelectorAll("code").forEach((c) => {
-        const val = (c.textContent || "").trim();
+        const val = extractCleanCommandText(c);
         if (val) c.textContent = `\`${val}\``;
       });
+      rawTextStr = clone.textContent || "";
+    } else {
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll("button, svg, .copy-button, .type-button, .sr-only").forEach((n) => n.remove());
       rawTextStr = clone.textContent || "";
     }
 

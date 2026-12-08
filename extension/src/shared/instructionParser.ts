@@ -76,7 +76,7 @@ function detectApplication(lower: string): string | null {
   const map: Array<[string, string]> = [
     ["powershell", "PowerShell"],
     ["command prompt", "Command Prompt"],
-    ["cmd", "Command Prompt"],
+    ["cmd.exe", "Command Prompt"],
     ["terminal", "Linux Terminal"],
     ["bash", "Linux Terminal"],
     ["file explorer", "File Explorer"],
@@ -85,8 +85,7 @@ function detectApplication(lower: string): string | null {
     ["control panel", "Control Panel"],
     ["server manager", "Server Manager"],
     ["start menu", "Start Menu"],
-    ["settings", "Skillable Settings"],
-    ["resources", "Skillable Resources"],
+    ["resources tab", "Skillable Resources"],
   ];
   for (const [kw, name] of map) {
     if (lower.includes(kw)) return name;

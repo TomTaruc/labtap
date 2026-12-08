@@ -114,18 +114,20 @@ class oe {
     const e = (/* @__PURE__ */ new Date()).toISOString();
     try {
       const i = await this.request("/health", { method: "GET", timeoutMs: 4e3, requireAuth: !1 });
-      let s = "local_deterministic";
+      let s = "local_deterministic", a = !1;
       if (this.token)
         try {
-          const a = await this.request("/capabilities", {
+          const o = await this.request("/capabilities", {
             method: "GET",
             timeoutMs: 4e3
           });
-          (t = a.ai_provider) != null && t.provider && (s = a.ai_provider.provider);
+          a = !0, (t = o.ai_provider) != null && t.provider && (s = o.ai_provider.provider);
         } catch {
+          a = !1;
         }
       return {
         connected: i.status === "ok",
+        authenticated: a,
         url: this.baseUrl,
         version: i.version ?? null,
         ocrAvailable: !!i.ocr_available,
@@ -133,7 +135,7 @@ class oe {
         opencvAvailable: !!i.opencv_available,
         visionProvider: s,
         lastCheckedAt: e,
-        error: null
+        error: a ? null : "Backend token missing or invalid — paste token from backend/.labpilot_token in Settings."
       };
     } catch (i) {
       return {
@@ -209,15 +211,15 @@ function re(n, e, t, i, s = !1) {
   if (e <= 0 || t <= 0)
     throw new Error("Invalid screenshot dimensions for coordinate mapping.");
   if (s) {
-    const m = i.viewportWidth > 0 ? i.viewportWidth / e : 1 / (i.devicePixelRatio || 1), S = i.viewportHeight > 0 ? i.viewportHeight / t : 1 / (i.devicePixelRatio || 1), y = n.x * m, c = n.y * S;
-    return M({ x: y, y: c }, i);
+    const m = i.viewportWidth > 0 ? i.viewportWidth / e : 1 / (i.devicePixelRatio || 1), w = i.viewportHeight > 0 ? i.viewportHeight / t : 1 / (i.devicePixelRatio || 1), v = n.x * m, c = n.y * w;
+    return q({ x: v, y: c }, i);
   }
   const a = Math.max(0, Math.min(1, n.x / e)), o = Math.max(0, Math.min(1, n.y / t)), r = i.viewportRect.x + i.iframeOffsetX + i.letterbox.offsetX, d = i.viewportRect.y + i.iframeOffsetY + i.letterbox.offsetY, l = r + a * i.letterbox.contentWidth, u = d + o * i.letterbox.contentHeight;
-  return M({ x: l, y: u }, i);
+  return q({ x: l, y: u }, i);
 }
 function x(n, e, t) {
   const i = Math.max(0, Math.min(1, n)), s = Math.max(0, Math.min(1, e)), a = t.viewportRect.x + t.iframeOffsetX + t.letterbox.offsetX, o = t.viewportRect.y + t.iframeOffsetY + t.letterbox.offsetY;
-  return M(
+  return q(
     {
       x: a + i * t.letterbox.contentWidth,
       y: o + s * t.letterbox.contentHeight
@@ -225,7 +227,7 @@ function x(n, e, t) {
     t
   );
 }
-function M(n, e) {
+function q(n, e) {
   const t = e.viewportRect.x + e.iframeOffsetX + 1, i = e.viewportRect.y + e.iframeOffsetY + 1, s = e.viewportRect.x + e.iframeOffsetX + Math.max(1, e.viewportRect.width - 1), a = e.viewportRect.y + e.iframeOffsetY + Math.max(1, e.viewportRect.height - 1);
   return {
     x: Math.round(Math.max(t, Math.min(s, n.x)) * 100) / 100,
@@ -286,7 +288,7 @@ const de = [
   "server manager",
   "active directory",
   "type the password"
-], $ = /(?:`([^`]+)`|"([^"]+)"|'([^']+)'|\b((?:ipconfig|ifconfig|ping|netstat|whoami|hostname|dir|ls|cd|cat|grep|pwd|mkdir|echo|chmod|chown|sudo|systemctl|Get-[A-Za-z0-9]+|Set-[A-Za-z0-9]+|New-[A-Za-z0-9]+|Test-[A-Za-z0-9]+)[^\n.;]*))/g, U = /([A-Za-z]:\\[^\s,;\\"']+|\/(?:etc|var|home|opt|usr|tmp|root)\/[^\s,;\\"']+)/g;
+], U = /(?:`([^`]+)`|"([^"]+)"|'([^']+)'|\b((?:ipconfig|ifconfig|ping|netstat|whoami|hostname|dir|ls|cd|cat|grep|pwd|mkdir|echo|chmod|chown|sudo|systemctl|Get-[A-Za-z0-9]+|Set-[A-Za-z0-9]+|New-[A-Za-z0-9]+|Test-[A-Za-z0-9]+)[^\n.;]*))/g, K = /([A-Za-z]:\\[^\s,;\\"']+|\/(?:etc|var|home|opt|usr|tmp|root)\/[^\s,;\\"']+)/g;
 function G(n) {
   return n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -294,7 +296,7 @@ function pe(n) {
   const e = [
     ["powershell", "PowerShell"],
     ["command prompt", "Command Prompt"],
-    ["cmd", "Command Prompt"],
+    ["cmd.exe", "Command Prompt"],
     ["terminal", "Linux Terminal"],
     ["bash", "Linux Terminal"],
     ["file explorer", "File Explorer"],
@@ -303,8 +305,7 @@ function pe(n) {
     ["control panel", "Control Panel"],
     ["server manager", "Server Manager"],
     ["start menu", "Start Menu"],
-    ["settings", "Skillable Settings"],
-    ["resources", "Skillable Resources"]
+    ["resources tab", "Skillable Resources"]
   ];
   for (const [t, i] of e)
     if (n.includes(t)) return i;
@@ -355,32 +356,32 @@ function fe(n) {
     const g = c.text.trim();
     if (!g) continue;
     m += 1;
-    const w = g.toLowerCase(), A = ["h1", "h2", "h3", "h4"].includes(c.tag.toLowerCase()) || de.some((f) => w.startsWith(f)) || g.length < 4, k = [
+    const y = g.toLowerCase(), A = ["h1", "h2", "h3", "h4"].includes(c.tag.toLowerCase()) || de.some((f) => y.startsWith(f)) || g.length < 4, k = [
       "optional",
       "if you wish",
       "if desired",
       "you may choose",
       "leave unchanged",
       "customize"
-    ].some((f) => w.includes(f)), P = !c.isTextInput && (g.includes("?") || ["record the", "what is the", "enter the observed", "note the output", "answer:"].some(
-      (f) => w.includes(f)
-    )), T = P || ["verify", "observe", "confirm", "check that", "notice that"].some((f) => w.includes(f)), j = le.some((f) => w.includes(f)), C = [], I = [];
+    ].some((f) => y.includes(f)), P = !c.isTextInput && (g.includes("?") || ["record the", "what is the", "enter the observed", "note the output", "answer:"].some(
+      (f) => y.includes(f)
+    )), T = P || ["verify", "observe", "confirm", "check that", "notice that"].some((f) => y.includes(f)), j = le.some((f) => y.includes(f)), C = [], I = [];
     if (c.isCode || c.isTypeText)
       C.push(g), I.push(g);
     else {
-      $.lastIndex = 0;
+      U.lastIndex = 0;
       let f;
-      for (; (f = $.exec(g)) !== null; ) {
-        const O = f[1] || f[2] || f[3] || f[4];
-        O && (I.push(O), ["run", "execute", "type", "command", "terminal", "powershell", "prompt", "enter"].some(
-          (J) => w.includes(J)
-        ) && C.push(O));
+      for (; (f = U.exec(g)) !== null; ) {
+        const D = f[1] || f[2] || f[3] || f[4];
+        D && (I.push(D), ["run", "execute", "type", "command", "terminal", "powershell", "prompt", "enter"].some(
+          (J) => y.includes(J)
+        ) && C.push(D));
       }
-      for (U.lastIndex = 0; (f = U.exec(g)) !== null; )
+      for (K.lastIndex = 0; (f = K.exec(g)) !== null; )
         f[1] && !I.includes(f[1]) && I.push(f[1]);
     }
-    let D = o.find((f) => new RegExp(`\\b${G(f)}\\b`, "i").test(g)) ?? null;
-    !D && l && (D = r[0] ?? n.activeVm ?? null), u.push({
+    let V = o.find((f) => new RegExp(`\\b${G(f)}\\b`, "i").test(g)) ?? null;
+    !V && l && (V = r[0] ?? n.activeVm ?? null), u.push({
       stepIndex: m,
       originalInstruction: g,
       isOptional: k,
@@ -388,10 +389,10 @@ function fe(n) {
       requiresObservation: T,
       isExplanatoryOnly: A && !c.isCheckbox,
       isDestructive: j,
-      targetVm: D,
-      requiredApplication: pe(w),
+      targetVm: V,
+      requiredApplication: pe(y),
       actionHint: ge(
-        w,
+        y,
         c,
         a,
         A,
@@ -400,17 +401,17 @@ function fe(n) {
       ),
       exactValues: I,
       commands: C,
-      uiTargets: me(g, w),
+      uiTargets: me(g, y),
       prerequisites: m > 1 ? [m - 1] : [],
       alreadyCompleted: c.checked,
       domSelector: c.selector
     });
   }
-  const S = u.filter((c) => !c.isExplanatoryOnly).length, y = a && !l ? `Page ${n.pageNumber}/${n.totalPages}: Instructions pane display settings (no VM login required)` : `Page ${n.pageNumber}/${n.totalPages}: ${S} actionable instruction step(s)`;
+  const w = u.filter((c) => !c.isExplanatoryOnly).length, v = a && !l ? `Page ${n.pageNumber}/${n.totalPages}: Instructions pane display settings (no VM login required)` : `Page ${n.pageNumber}/${n.totalPages}: ${w} actionable instruction step(s)`;
   return {
     pageNumber: n.pageNumber,
     totalPages: n.totalPages,
-    summary: y,
+    summary: v,
     involvesVmInteraction: l,
     involvesPaneSettings: a,
     requiredVms: r,
@@ -426,7 +427,7 @@ const be = [
   [/\bAIza[0-9A-Za-z\-_]{20,}\b/g, "[REDACTED_API_KEY]"],
   [/\blp_[0-9A-Za-z\-_]{20,}\b/g, "[REDACTED_LOCAL_TOKEN]"]
 ];
-function v(n, e = []) {
+function S(n, e = []) {
   if (!n) return n;
   let t = n;
   for (const [i, s] of be)
@@ -435,7 +436,7 @@ function v(n, e = []) {
     i && i.length >= 3 && (t = t.split(i).join("[REDACTED]"));
   return t;
 }
-const we = {
+const ye = {
   IDLE: ["CONNECTING", "ANALYZING", "STOPPED"],
   CONNECTING: ["ANALYZING", "WAITING", "PAUSED", "NEEDS_USER_INPUT", "FAILED", "STOPPED"],
   ANALYZING: ["PLANNING", "WAITING", "PAUSED", "NEEDS_USER_INPUT", "COMPLETED", "FAILED", "STOPPED"],
@@ -454,7 +455,7 @@ const we = {
   baseDelayMs: 600,
   maxDelayMs: 4e3
 };
-class V {
+class O {
   constructor(e = "IDLE") {
     h(this, "_state");
     h(this, "_history", []);
@@ -467,7 +468,7 @@ class V {
     return [...this._history];
   }
   canTransition(e) {
-    return e === this._state ? !0 : we[this._state].includes(e);
+    return e === this._state ? !0 : ye[this._state].includes(e);
   }
   transition(e, t = "") {
     if (!this.canTransition(e))
@@ -485,7 +486,7 @@ class V {
     return this._state = "STOPPED", this._history.push({ from: t, to: "STOPPED", reason: e, at: (/* @__PURE__ */ new Date()).toISOString() }), this._state;
   }
 }
-function ye(n, e = Q) {
+function we(n, e = Q) {
   const t = Math.max(1, n), i = e.baseDelayMs * Math.pow(2, t - 1);
   return Math.min(e.maxDelayMs, i);
 }
@@ -493,10 +494,10 @@ function ve(n, e = Q) {
   return n >= e.maxAttempts;
 }
 function Se(n) {
-  var y;
+  var v;
   const { parsed: e, activeVm: t, availableVms: i, vmScreenState: s } = n, a = n.hasNextPage ?? e.pageNumber < e.totalPages, o = [], r = [], d = e.pageNumber;
   if (e.involvesPaneSettings && !e.involvesVmInteraction) {
-    const c = `p${d}-open-settings`, g = `p${d}-verify-display-options`, w = `p${d}-close-settings`, A = `p${d}-next-page`;
+    const c = `p${d}-open-settings`, g = `p${d}-verify-display-options`, y = `p${d}-close-settings`, A = `p${d}-next-page`;
     return o.push({
       taskId: c,
       instructionPage: d,
@@ -531,7 +532,7 @@ function Se(n) {
       requiresConfirmation: !1,
       isOptional: !1
     }), o.push({
-      taskId: w,
+      taskId: y,
       instructionPage: d,
       originalInstruction: "Close the Settings dialog and verify the instructions pane is restored.",
       targetVm: "instructions_pane",
@@ -557,7 +558,7 @@ function Se(n) {
       targetElement: "Next button",
       expectedResult: `Page advances beyond page ${d}`,
       verificationMethod: "dom_page_incremented",
-      dependencies: [w],
+      dependencies: [y],
       status: "pending",
       retryCount: 0,
       confidence: 0.98,
@@ -568,14 +569,14 @@ function Se(n) {
       "Administrator login screen is visible, but current instruction only targets the instructions pane; skipping VM login."
     ), {
       tasks: o,
-      nextProposal: q(
+      nextProposal: $(
         o[0],
         "Current instruction is about changing instructions pane display via Settings gear; VM login is not required."
       ),
       warnings: r
     };
   }
-  let l = null, u = t || ((y = i[0]) == null ? void 0 : y.name) || "current_lab_vm", m = !1, S = !1;
+  let l = null, u = t || ((v = i[0]) == null ? void 0 : v.name) || "current_lab_vm", m = !1, w = !1;
   if (e.involvesVmInteraction && e.requiredVms.length > 0) {
     const c = e.requiredVms[0];
     if (c.toLowerCase() !== u.toLowerCase()) {
@@ -618,12 +619,12 @@ function Se(n) {
       confidence: 0.9,
       requiresConfirmation: !1,
       isOptional: !1
-    }), l = c, S = !0;
+    }), l = c, w = !0;
   }
   for (const c of e.steps) {
-    if (c.isExplanatoryOnly || c.alreadyCompleted || c.actionHint === "read" || c.isOptional && !c.isQuestion || c.actionHint === "navigate_next" || S && c.actionHint === "login_vm" || m && c.actionHint === "select_vm" && (!c.targetVm || c.targetVm.toLowerCase() === u.toLowerCase()))
+    if (c.isExplanatoryOnly || c.alreadyCompleted || c.actionHint === "read" || c.isOptional && !c.isQuestion || c.actionHint === "navigate_next" || w && c.actionHint === "login_vm" || m && c.actionHint === "select_vm" && (!c.targetVm || c.targetVm.toLowerCase() === u.toLowerCase()))
       continue;
-    const g = `p${d}-s${c.stepIndex}`, w = c.targetVm || (e.involvesVmInteraction ? u : "instructions_pane"), A = c.uiTargets[0] || c.requiredApplication || "active_window";
+    const g = `p${d}-s${c.stepIndex}`, y = c.targetVm || (e.involvesVmInteraction ? u : "instructions_pane"), A = c.uiTargets[0] || c.requiredApplication || "active_window";
     let k = c.commands[0] ?? c.exactValues[0];
     if (!k && c.actionHint === "open_app" && c.requiredApplication && (k = c.requiredApplication), (c.actionHint === "run_command" || c.actionHint === "type_text") && !k)
       continue;
@@ -633,7 +634,7 @@ function Se(n) {
       taskId: g,
       instructionPage: d,
       originalInstruction: c.originalInstruction,
-      targetVm: c.actionHint === "fill_instruction_input" ? u : w,
+      targetVm: c.actionHint === "fill_instruction_input" ? u : y,
       requiredApplication: c.actionHint === "fill_instruction_input" ? "Terminal + Instructions Textbox" : c.requiredApplication || (e.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
       requiredAction: c.actionHint,
       targetElement: c.actionHint === "fill_instruction_input" ? "Instruction textbox" : A,
@@ -668,11 +669,11 @@ function Se(n) {
     domSelector: "[data-labpilot='next-page'], button.next-page, #nextPageBtn"
   }), {
     tasks: o,
-    nextProposal: o[0] ? q(o[0], "Next verified planned step on current instruction page.") : null,
+    nextProposal: o[0] ? $(o[0], "Next verified planned step on current instruction page.") : null,
     warnings: r
   };
 }
-function q(n, e) {
+function $(n, e) {
   return {
     action: n.requiredAction,
     target: n.targetElement,
@@ -684,7 +685,7 @@ function q(n, e) {
     rationale: e
   };
 }
-const K = {
+const M = {
   Enter: { key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" },
   Tab: { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9 },
   Escape: { key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 },
@@ -837,7 +838,7 @@ class Te {
     });
   }
   async pressKey(e) {
-    const t = K[e] ?? this.charToKeySpec(e);
+    const t = M[e] ?? this.charToKeySpec(e);
     this.heldKeys.push(t), await this.send("Input.dispatchKeyEvent", {
       type: "rawKeyDown",
       key: t.key,
@@ -859,7 +860,7 @@ class Te {
     }), this.heldKeys = this.heldKeys.filter((i) => i !== t);
   }
   async pressKeyCombo(e) {
-    const t = e.map((s) => K[s] ?? this.charToKeySpec(s));
+    const t = e.map((s) => M[s] ?? this.charToKeySpec(s));
     let i = 0;
     for (const s of t)
       s.key === "Alt" && (i |= 1), s.key === "Control" && (i |= 2), s.key === "Meta" && (i |= 4), s.key === "Shift" && (i |= 8);
@@ -882,39 +883,53 @@ class Te {
   }
   /**
    * Types text reliably into streamed remote desktops using character-by-character
-   * keyDown/char/keyUp (avoiding clipboard paste issues in RDP/Hyper-V canvases).
+   * keyDown/char/keyUp with explicit ShiftLeft press/release for uppercase & shifted symbols
+   * (e.g., Passw0rd!) so HTML5 RDP/VNC/Hyper-V keyboard handlers never drop Shift.
    */
-  async typeText(e, t = 28) {
-    for (const i of e) {
+  async typeText(e, t = 32) {
+    const i = M.Shift;
+    for (const s of e) {
       if (this.aborted)
         throw new Error("Text typing cancelled by emergency stop.");
-      if (i === `
-` || i === "\r") {
+      if (s === `
+` || s === "\r") {
         await this.pressKey("Enter");
         continue;
       }
-      const s = this.charToKeySpec(i), o = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(i) ? 8 : 0;
-      await this.send("Input.dispatchKeyEvent", {
+      const a = this.charToKeySpec(s), o = /[A-Z~!@#$%^&*()_+{}|:"<>?]/.test(s), r = o ? 8 : 0;
+      o && (this.heldKeys.push(i), await this.send("Input.dispatchKeyEvent", {
         type: "rawKeyDown",
-        key: i,
-        code: s.code,
-        windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: o
+        key: i.key,
+        code: i.code,
+        windowsVirtualKeyCode: i.windowsVirtualKeyCode,
+        modifiers: 8
+      })), await this.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown",
+        key: s,
+        code: a.code,
+        windowsVirtualKeyCode: a.windowsVirtualKeyCode,
+        modifiers: r
       }), await this.send("Input.dispatchKeyEvent", {
         type: "char",
-        text: i,
-        unmodifiedText: i,
-        key: i,
-        code: s.code,
-        windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: o
+        text: s,
+        unmodifiedText: s,
+        key: s,
+        code: a.code,
+        windowsVirtualKeyCode: a.windowsVirtualKeyCode,
+        modifiers: r
       }), await this.send("Input.dispatchKeyEvent", {
         type: "keyUp",
-        key: i,
-        code: s.code,
-        windowsVirtualKeyCode: s.windowsVirtualKeyCode,
-        modifiers: o
-      }), t > 0 && await E(t);
+        key: s,
+        code: a.code,
+        windowsVirtualKeyCode: a.windowsVirtualKeyCode,
+        modifiers: r
+      }), o && (await this.send("Input.dispatchKeyEvent", {
+        type: "keyUp",
+        key: i.key,
+        code: i.code,
+        windowsVirtualKeyCode: i.windowsVirtualKeyCode,
+        modifiers: 0
+      }), this.heldKeys = this.heldKeys.filter((d) => d !== i)), t > 0 && await E(t);
     }
   }
   async captureScreenshotPng() {
@@ -1031,7 +1046,7 @@ function b(n) {
 }
 class _e {
   constructor(e) {
-    h(this, "fsm", new V("IDLE"));
+    h(this, "fsm", new O("IDLE"));
     h(this, "mode", "FULL_AUTOMATION");
     h(this, "settings", { ..._, aiConfig: { ..._.aiConfig } });
     h(this, "backend", new oe(_.backendUrl, _.backendToken));
@@ -1084,7 +1099,7 @@ class _e {
       }
       if (e[R]) {
         const t = e[R];
-        t.mode && (this.mode = t.mode), Array.isArray(t.tasks) && (this.tasks = t.tasks), Array.isArray(t.logs) && (this.logs = t.logs.slice(-80)), Array.isArray(t.pagesProcessed) && (this.pagesProcessed = new Set(t.pagesProcessed)), t.sessionId && (this.sessionId = t.sessionId), t.state && ["ANALYZING", "PLANNING", "EXECUTING", "WAITING", "VERIFYING", "RETRYING"].includes(t.state) && (this.fsm = new V("PAUSED"), this.addLog("Service worker restored", "Session checkpoint", "info", "Resumed safely in PAUSED state after worker restart."));
+        t.mode && (this.mode = t.mode), Array.isArray(t.tasks) && (this.tasks = t.tasks), Array.isArray(t.logs) && (this.logs = t.logs.slice(-80)), Array.isArray(t.pagesProcessed) && (this.pagesProcessed = new Set(t.pagesProcessed)), t.sessionId && (this.sessionId = t.sessionId), t.state && ["ANALYZING", "PLANNING", "EXECUTING", "WAITING", "VERIFYING", "RETRYING"].includes(t.state) && (this.fsm = new O("PAUSED"), this.addLog("Service worker restored", "Session checkpoint", "info", "Resumed safely in PAUSED state after worker restart."));
       }
     } catch {
     }
@@ -1220,7 +1235,7 @@ class _e {
         });
         this.sessionId = s.session_id;
       } catch (s) {
-        this.sessionId = `local_${Date.now()}`, this.addLog("Backend session fallback", "Local engine", "warning", v(String(s)));
+        this.sessionId = `local_${Date.now()}`, this.addLog("Backend session fallback", "Local engine", "warning", S(String(s)));
       }
     else
       this.sessionId = `local_${Date.now()}`;
@@ -1287,10 +1302,10 @@ class _e {
       tasks: this.tasks.map((o) => ({
         taskId: o.taskId,
         page: o.instructionPage,
-        instruction: v(o.originalInstruction),
+        instruction: S(o.originalInstruction),
         status: o.status,
-        evidence: o.observedEvidence ? v(o.observedEvidence) : void 0,
-        error: o.errorInfo ? v(o.errorInfo) : void 0
+        evidence: o.observedEvidence ? S(o.observedEvidence) : void 0,
+        error: o.errorInfo ? S(o.errorInfo) : void 0
       }))
     }, this.emitSnapshot(), this.report;
   }
@@ -1330,7 +1345,7 @@ class _e {
         }
       } catch (e) {
         if (!this.stopRequested) {
-          const t = v(e instanceof Error ? e.message : String(e));
+          const t = S(e instanceof Error ? e.message : String(e));
           this.lastError = t, this.recommendedSolution = "Inspect activity log, click Recalibrate Desktop, and Retry Failed Step.", this.safeTransition("FAILED", t), this.addLog("Execution error", "Engine loop", "failed", t);
         }
       } finally {
@@ -1394,7 +1409,7 @@ class _e {
   async executeAndVerifyTask(e, t) {
     if (!this.boundTabId || !this.lab) return !1;
     this.currentTaskId = e.taskId, e.status = "in_progress";
-    const i = q(e, e.originalInstruction), s = ae(i, this.lab.desktopSurface);
+    const i = $(e, e.originalInstruction), s = ae(i, this.lab.desktopSurface);
     if (!s.valid)
       return e.status = "failed", e.errorInfo = s.errors.join("; "), this.lastError = e.errorInfo, this.safeTransition("NEEDS_USER_INPUT", "Action blocked by safety validator"), this.addLog("Blocked unsafe action", e.targetElement, "failed", e.errorInfo), !1;
     if (!t && (this.mode === "ASSISTED_AUTOMATION" || s.requiresConfirmation || e.requiresConfirmation)) {
@@ -1412,7 +1427,7 @@ class _e {
       try {
         await this.performTaskAction(e, r);
       } catch (m) {
-        e.errorInfo = v(m instanceof Error ? m.message : String(m));
+        e.errorInfo = S(m instanceof Error ? m.message : String(m));
       }
       if (this.stopRequested) return !1;
       this.safeTransition("WAITING", "Waiting for expected result"), this.emitSnapshot(), await b(350), this.safeTransition("VERIFYING", e.verificationMethod), this.emitSnapshot();
@@ -1426,7 +1441,7 @@ class _e {
         u.reason
       ), ve(e.retryCount, { maxAttempts: o }))
         return e.status = "failed", this.lastError = `Failed after ${e.retryCount} attempts: ${u.reason}`, this.recommendedSolution = u.suggestedRecovery || "Verify the guest VM state manually, recalibrate desktop, and click Retry Failed Step.", this.safeTransition("NEEDS_USER_INPUT", "Max retries reached"), this.addLog(e.requiredAction, e.targetElement, "failed", this.lastError), !1;
-      this.safeTransition("RETRYING", `Backoff retry #${e.retryCount}`), this.emitSnapshot(), await b(ye(e.retryCount));
+      this.safeTransition("RETRYING", `Backoff retry #${e.retryCount}`), this.emitSnapshot(), await b(we(e.retryCount));
     }
     return !1;
   }
@@ -1493,14 +1508,14 @@ class _e {
         await this.highlightIfEnabled(r.x, r.y, e.targetElement), await this.cdp.click(r.x, r.y, { clickCount: 2 });
         return;
       }
-      const d = this.lab.availableVms.find((m) => m.name.toLowerCase() === e.targetVm.toLowerCase()), l = x(0.5, 0.5, i);
-      await this.highlightIfEnabled(l.x, l.y, `Launch ${e.requiredApplication}`), await this.cdp.click(l.x, l.y), await b(150);
-      const u = (e.inputValue || e.requiredApplication || e.targetElement || "").trim();
-      if ((d == null ? void 0 : d.osType) === "linux" && /terminal|bash/i.test(u)) {
-        await this.cdp.pressKeyCombo(["Control", "Alt", "t"]);
+      const d = this.lab.availableVms.find((w) => w.name.toLowerCase() === e.targetVm.toLowerCase()), l = (d == null ? void 0 : d.osType) === "linux" || /kali|linux|ubuntu|centos/i.test(`${this.lab.activeVm} ${e.targetVm}`), u = x(0.5, 0.5, i);
+      await this.highlightIfEnabled(u.x, u.y, `Launch ${e.requiredApplication}`), await this.cdp.click(u.x, u.y), await b(150);
+      const m = (e.inputValue || e.requiredApplication || e.targetElement || "").trim();
+      if (l)
+        return /terminal|bash/i.test(m), void 0;
+      if (!m || /skillable|settings/i.test(m) && !/windows\s+settings/i.test(m))
         return;
-      }
-      await this.cdp.pressKeyCombo(["Control", "Escape"]), await b(650), u && !/start\s*menu/i.test(u) && (await this.cdp.typeText(u, 30), await b(550), await this.cdp.pressKey("Enter"));
+      await this.cdp.pressKeyCombo(["Control", "Escape"]), await b(650), /start\s*menu/i.test(m) || (await this.cdp.typeText(m, 30), await b(550), await this.cdp.pressKey("Enter"));
       return;
     }
     if (e.requiredAction === "fill_instruction_input") {
@@ -1519,28 +1534,28 @@ class _e {
       const m = await this.captureDesktopFrame();
       if (!m)
         throw new Error("Unable to capture guest desktop frame for OCR observation.");
-      const S = await this.backend.extractOcr(m.dataUrl), y = this.extractObservedAnswer(r, S.full_text);
-      if (!y)
+      const w = await this.backend.extractOcr(m.dataUrl), v = this.extractObservedAnswer(r, w.full_text);
+      if (!v)
         throw new Error(
           "Could not locate expected observed value in guest terminal OCR output. Check terminal output and enter value manually."
         );
       const c = await this.sendToTab(this.boundTabId, {
         type: "FILL_INSTRUCTION_INPUT",
         selector: e.domSelector,
-        value: y
+        value: v
       });
       if (!(c != null && c.ok))
         throw new Error((c == null ? void 0 : c.error) || "Failed to fill instruction textbox.");
-      e.inputValue = y;
+      e.inputValue = v;
       return;
     }
     if (e.requiredAction === "run_command" || e.requiredAction === "type_text") {
       const r = await this.resolveGuestTargetCoords(e.targetElement, i, t, { normX: 0.45, normY: 0.45 });
       await this.highlightIfEnabled(r.x, r.y, e.targetElement), await this.cdp.click(r.x, r.y), await b(100);
       const d = e.inputValue || "";
-      d && (await this.cdp.typeText(d, 24), (e.requiredAction === "run_command" || this.screenState === "terminal_active" || /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password/i.test(
+      d && (await this.cdp.typeText(d, 32), (e.requiredAction === "run_command" || this.screenState === "terminal_active" || /kali|linux|ubuntu|terminal|powershell|cmd|sudo|password/i.test(
         `${this.lab.activeVm} ${e.originalInstruction} ${d}`
-      )) && (await b(70), await this.cdp.pressKey("Enter")));
+      )) && (await b(90), await this.cdp.pressKey("Enter"), /^(sudo|su|systemctl)\b/i.test(d.trim()) && await b(750)));
       return;
     }
     if (e.requiredAction === "key_combo" && e.inputValue) {
@@ -1651,7 +1666,7 @@ class _e {
           } catch (d) {
             return {
               ok: !1,
-              reason: `Backend verification error: ${v(String(d))}`,
+              reason: `Backend verification error: ${S(String(d))}`,
               evidence: ""
             };
           }
@@ -1780,17 +1795,17 @@ class _e {
     try {
       this.fsm.transition(e, t);
     } catch {
-      e === "STOPPED" ? this.fsm.forceStop(t) : this.fsm = new V(e);
+      e === "STOPPED" ? this.fsm.forceStop(t) : this.fsm = new O(e);
     }
   }
   addLog(e, t, i, s) {
     this.logs.push({
       id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       timestamp: (/* @__PURE__ */ new Date()).toISOString(),
-      action: v(e),
-      target: v(t),
+      action: S(e),
+      target: S(t),
       verification: i,
-      detail: s ? v(s) : void 0
+      detail: s ? S(s) : void 0
     }), this.logs.length > 150 && (this.logs = this.logs.slice(-150));
   }
   persistCheckpoint() {

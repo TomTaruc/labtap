@@ -551,6 +551,29 @@ class InstructionParserAndPlanner:
                 suggested_recovery=None if ok else "Wait for guest login to complete or check credentials without repeating blindly.",
             )
 
+        # Detect explicit terminal / command failure messages in OCR output so failed commands NEVER pass!
+        if ocr_text and req.task.required_action in (ActionType.RUN_COMMAND, ActionType.TYPE_TEXT):
+            ocr_lower = ocr_text.lower()
+            terminal_errors = [
+                "command not found",
+                "sorry, try again",
+                "incorrect password",
+                "authentication failure",
+                "permission denied",
+                "no such file or directory",
+                "is not recognized as an internal or external command",
+            ]
+            for err_sig in terminal_errors:
+                if err_sig in ocr_lower:
+                    return TaskVerifyResponse(
+                        verified=False,
+                        confidence=0.95,
+                        reason=f"Guest terminal reported error: '{err_sig}'",
+                        observed_evidence=ocr_text[-240:],
+                        visual_change_ratio=visual_diff,
+                        suggested_recovery="Inspect the guest terminal output and verify prerequisites (e.g., sudo elevation or exact command syntax) before retrying.",
+                    )
+
         # Command output / typed text / UI visual change verification
         if req.task.input_value and ocr_text:
             if req.task.input_value.lower() in ocr_text.lower():
