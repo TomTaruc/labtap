@@ -109,6 +109,15 @@ describe("Instruction parsing & task planning", () => {
       activeVm: "KaliLinux",
       availableVms: [{ name: "KaliLinux", osType: "linux", hasCredentials: true, isActive: true }],
       blocks: [
+        {
+          tag: "p",
+          text: "The Wazuh manager, dashboard, and indexer are already installed and running on KaliLinux. KaliLinux and Linux01 run in console-only mode in this environment (no desktop).",
+          isCode: false,
+          isTypeText: false,
+          isCheckbox: false,
+          checked: false,
+          order: 0,
+        },
         { tag: "type_text", text: "sudo su", isCode: false, isTypeText: true, isCheckbox: false, checked: false, order: 1 },
         { tag: "p", text: "Expand this hint for guidance on finding the manager's IP address.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
         {

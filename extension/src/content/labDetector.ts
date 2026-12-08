@@ -1,6 +1,12 @@
 import type { LabSnapshot, ResourceVmInfo } from "../shared/types";
 import { detectDesktopSurface } from "./desktopSurface";
-import { extractInstructionBlocks, extractResourceVms, isElementTrulyVisible, isInvalidVmLabel } from "./instructionReader";
+import {
+  extractInstructionBlocks,
+  extractResourceVms,
+  getDocumentCandidates,
+  isElementTrulyVisible,
+  isInvalidVmLabel,
+} from "./instructionReader";
 
 const SUPPORTED_HOSTS = ["labondemand.com", "skillable.com", "cengage.com", "127.0.0.1"];
 
@@ -48,18 +54,22 @@ export function findVisibleNavButton(direction: "next" | "prev"): HTMLElement | 
           "button[aria-label*='Previous' i]",
         ];
 
-  for (const sel of explicitSelectors) {
-    const el = document.querySelector<HTMLElement>(sel);
-    if (el && isElementTrulyVisible(el)) return el;
+  for (const doc of getDocumentCandidates()) {
+    for (const sel of explicitSelectors) {
+      const el = doc.querySelector<HTMLElement>(sel);
+      if (el && isElementTrulyVisible(el)) return el;
+    }
   }
 
   // Dynamic text search across all visible buttons/role=button (handles live Skillable "Next →" / "← Previous")
   const pattern = direction === "next" ? /^\s*next(?:\s*[→>»])?\s*$/i : /^\s*(?:[←<«]\s*)?prev(?:ious)?\s*$/i;
-  const candidates = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button'], a.btn, input[type='button']"));
-  for (const btn of candidates) {
-    if (!isElementTrulyVisible(btn)) continue;
-    const text = (btn.textContent || (btn as HTMLInputElement).value || btn.getAttribute("aria-label") || "").trim();
-    if (pattern.test(text)) return btn;
+  for (const doc of getDocumentCandidates()) {
+    const candidates = Array.from(doc.querySelectorAll<HTMLElement>("button, [role='button'], a.btn, input[type='button']"));
+    for (const btn of candidates) {
+      if (!isElementTrulyVisible(btn)) continue;
+      const text = (btn.textContent || (btn as HTMLInputElement).value || btn.getAttribute("aria-label") || "").trim();
+      if (pattern.test(text)) return btn;
+    }
   }
   return null;
 }
@@ -191,15 +201,20 @@ function detectRemainingTime(): { raw: string; minutes: number | null } {
 
   let raw = explicit;
   if (!raw) {
-    const bodyText = document.body.innerText || "";
-    const minRem = bodyText.match(
-      /(\d+\s*(?:Hours?|Hrs?|Hr)\s*(?:\d+\s*(?:Minutes?|Mins?|Min)\s*)?Remaining|\d+\s*(?:Minutes?|Mins?|Min)\s*Remaining)/i
-    );
-    if (minRem) {
-      raw = minRem[1].trim();
-    } else {
+    for (const doc of getDocumentCandidates()) {
+      const bodyText = doc.body?.innerText || "";
+      const minRem = bodyText.match(
+        /(\d+\s*(?:Hours?|Hrs?|Hr)\s*(?:\d+\s*(?:Minutes?|Mins?|Min)\s*)?Remaining|\d+\s*(?:Minutes?|Mins?|Min)\s*Remaining)/i
+      );
+      if (minRem) {
+        raw = minRem[1].trim();
+        break;
+      }
       const clock = bodyText.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
-      if (clock) raw = clock[1];
+      if (clock) {
+        raw = clock[1];
+        break;
+      }
     }
   }
 
@@ -290,11 +305,13 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
 
   if (isInvalidVmLabel(activeVm)) {
     activeVm = "";
-    // Scan top-left toolbar above the VM canvas (top < 60px, left < 45% viewport)
-    const toolbarBtns = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button'], select, span")).filter((el) => {
-      if (!isElementTrulyVisible(el)) return false;
+    // Scan top-left toolbar above the VM canvas (top < 65px, left < 45% viewport)
+    const toolbarBtns = Array.from(
+      document.querySelectorAll<HTMLElement>("button, [role='button'], select, span, a, div")
+    ).filter((el) => {
+      if (!isElementTrulyVisible(el) || el.children.length > 2) return false;
       const r = el.getBoundingClientRect();
-      return r.top >= 0 && r.top <= 60 && r.left >= 0 && r.left <= window.innerWidth * 0.45 && r.width >= 35 && r.height <= 45;
+      return r.top >= 0 && r.top <= 65 && r.left >= 0 && r.left <= window.innerWidth * 0.45 && r.width >= 35 && r.width <= 260 && r.height <= 45;
     });
     for (const el of toolbarBtns) {
       const txt = (el.textContent || "").replace(/[⌄▾▼▸►]+$/g, "").trim();

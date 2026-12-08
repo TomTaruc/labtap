@@ -98,7 +98,9 @@ function classifyAction(
   lower: string,
   blk: DomInstructionBlock,
   involvesPaneSettings: boolean,
-  isExplanatory: boolean
+  isExplanatory: boolean,
+  hasExtractedCommand: boolean,
+  hasExtractedValue: boolean
 ): ActionType {
   if (blk.isTextInput) return "fill_instruction_input";
   if (isExplanatory && !blk.isCheckbox) return "read";
@@ -115,10 +117,10 @@ function classifyAction(
   if ((lower.includes("log in") || lower.includes("login") || lower.includes("sign in")) && lower.includes("password")) {
     return "login_vm";
   }
-  if (lower.includes("switch to") || lower.includes("select the") || lower.includes("resources tab")) {
+  if (/\b(?:switch\s+to|select\s+the\s+(?:vm|machine)|resources\s+tab)\b/i.test(lower)) {
     return "select_vm";
   }
-  if (blk.isCode || lower.includes("run ") || lower.includes("execute ") || lower.includes("command")) {
+  if (blk.isCode || (hasExtractedCommand && /\b(?:run|execute|command|terminal|powershell|prompt)\b/i.test(lower))) {
     return "run_command";
   }
   if (blk.isTypeText) {
@@ -128,16 +130,17 @@ function classifyAction(
     }
     return "type_text";
   }
-  if (lower.includes("type ") || lower.includes("enter ") || lower.includes("input ")) {
+  if (hasExtractedValue && /\b(?:type|enter|input)\b/i.test(lower)) {
     return "type_text";
   }
   if (lower.includes("double-click") || lower.includes("double click")) return "double_click";
   if (lower.includes("right-click") || lower.includes("right click")) return "right_click";
-  if (lower.includes("open ") || lower.includes("launch ") || lower.includes("start ")) return "open_app";
-  if (lower.includes("verify") || lower.includes("observe") || lower.includes("record") || lower.includes("confirm")) {
-    return "inspect_result";
+  if (/\b(?:open|launch|start)\s+(?:the\s+)?(?:powershell|command\s+prompt|cmd|terminal|bash|file\s+explorer|notepad|windows\s+settings|control\s+panel|server\s+manager|browser|start\s+menu)\b/i.test(lower)) {
+    return "open_app";
   }
-  if (lower.includes("click") || lower.includes("select") || lower.includes("press")) return "click";
+  if (/\b(?:click|select|press)\s+(?:the\s+)?["'`a-z]/i.test(lower) && !/\b(?:in\s+this\s+lab|you\s+do\s+not\s+need|are\s+already\s+installed|will\s+be\s+accessed)\b/i.test(lower)) {
+    return "click";
+  }
   return "read";
 }
 
@@ -292,7 +295,14 @@ export function parseInstructionsLocally(params: {
       isDestructive,
       targetVm: stepVm,
       requiredApplication: detectApplication(lower),
-      actionHint: classifyAction(lower, blk, involvesPaneSettings, isExplanatory),
+      actionHint: classifyAction(
+        lower,
+        blk,
+        involvesPaneSettings,
+        isExplanatory,
+        commands.length > 0,
+        exactValues.length > 0
+      ),
       exactValues,
       commands,
       uiTargets: extractUiTargets(line, lower),

@@ -201,6 +201,10 @@ export function planTasksLocally(params: {
     if (!inputValue && step.actionHint === "open_app" && step.requiredApplication) {
       inputValue = step.requiredApplication;
     }
+    // Never schedule empty run_command or type_text tasks derived from explanatory prose
+    if ((step.actionHint === "run_command" || step.actionHint === "type_text") && !inputValue) {
+      continue;
+    }
     const requiresConfirmation = step.isDestructive || step.isQuestion;
 
     let verificationMethod = "vision_visual_and_ocr";

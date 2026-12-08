@@ -21,7 +21,7 @@ export function isElementTrulyVisible(el: Element | null): boolean {
   return rect.width > 0 && rect.height > 0;
 }
 
-function getDocumentCandidates(): Document[] {
+export function getDocumentCandidates(): Document[] {
   const docs: Document[] = [document];
   for (const frame of Array.from(document.querySelectorAll("iframe"))) {
     try {
