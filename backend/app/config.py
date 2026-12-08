@@ -30,7 +30,7 @@ class Settings(BaseSettings):
     ai_provider: str = "local_deterministic"
     external_ai_enabled: bool = False
     local_vision_url: str = "http://127.0.0.1:11434/api/chat"
-    local_vision_model: str = "qwen2.5vl:7b"
+    local_vision_model: str = "qwen2.5vl:3b"
     gemini_api_base: str = "https://generativelanguage.googleapis.com/v1beta"
     gemini_model: str = "gemini-2.5-flash"
     gemini_api_key: str = ""

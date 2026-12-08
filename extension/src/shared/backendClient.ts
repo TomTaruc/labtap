@@ -251,7 +251,7 @@ export class BackendClient {
     return this.request<AgentNextActionResponse>("/agent/next-action", {
       method: "POST",
       body: payload,
-      timeoutMs: 45000,
+      timeoutMs: 120000,
     });
   }
 }

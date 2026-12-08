@@ -194,15 +194,37 @@ class AiProviderManager:
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     resp = await client.get(tags_url)
-                ok = resp.status_code == 200
+                if resp.status_code != 200:
+                    return AiProviderTestResponse(
+                        ok=False,
+                        provider="local_vision_http",
+                        model=model,
+                        capabilities=[],
+                        message=f"Local Ollama server returned HTTP {resp.status_code}.",
+                        latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                    )
+                models_data = resp.json().get("models", [])
+                installed = [str(m.get("name", "")) for m in models_data if m.get("name")]
+                has_model = any(
+                    m == model or m.startswith(f"{model}:") or (":" not in model and m.split(":")[0] == model)
+                    for m in installed
+                )
+                if not has_model:
+                    avail_str = ", ".join(installed) if installed else "none"
+                    return AiProviderTestResponse(
+                        ok=False,
+                        provider="local_vision_http",
+                        model=model,
+                        capabilities=[],
+                        message=f"Ollama is running, but model '{model}' is not pulled yet (installed: {avail_str}). Run: ollama pull {model}",
+                        latency_ms=round((time.perf_counter() - t0) * 1000, 2),
+                    )
                 return AiProviderTestResponse(
-                    ok=ok,
+                    ok=True,
                     provider="local_vision_http",
                     model=model,
-                    capabilities=["local_multimodal_vision", "agentic_computer_use", "offline"] if ok else [],
-                    message=f"Local Ollama vision server responded HTTP {resp.status_code}."
-                    if ok
-                    else f"Local vision server returned HTTP {resp.status_code}.",
+                    capabilities=["local_multimodal_vision", "agentic_computer_use", "offline"],
+                    message=f"Connected to local Ollama with vision model '{model}'.",
                     latency_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
             except Exception as exc:
@@ -211,7 +233,7 @@ class AiProviderManager:
                     provider="local_vision_http",
                     model=model,
                     capabilities=[],
-                    message=f"Local vision endpoint unreachable: {redact_text(str(exc))}",
+                    message=f"Local Ollama unreachable at {tags_url}: {redact_text(str(exc))}",
                     latency_ms=round((time.perf_counter() - t0) * 1000, 2),
                 )
 

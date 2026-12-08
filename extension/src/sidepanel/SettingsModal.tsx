@@ -44,7 +44,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (!model || model.includes("gemini") || model.includes("llava") || model.includes("qwen")) model = "gpt-4o-mini";
       if (!apiBase || apiBase.includes("googleapis") || apiBase.includes("11434")) apiBase = "https://api.openai.com/v1";
     } else if (nextProvider === "local_vision_http") {
-      if (!model || model.includes("gemini") || model.includes("gpt")) model = "qwen2.5vl:7b";
+      if (!model || model.includes("gemini") || model.includes("gpt") || model === "qwen2.5vl:7b") model = "qwen2.5vl:3b";
       if (!apiBase || !apiBase.includes("11434")) apiBase = "http://127.0.0.1:11434/api/chat";
     }
     setDraft({
@@ -54,6 +54,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         provider: nextProvider,
         model,
         apiBase,
+        timeoutSeconds: nextProvider === "local_vision_http" ? Math.max(90, draft.aiConfig.timeoutSeconds) : draft.aiConfig.timeoutSeconds,
       },
     });
   };

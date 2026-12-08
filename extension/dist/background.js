@@ -211,7 +211,7 @@ class oe {
     return this.request("/agent/next-action", {
       method: "POST",
       body: e,
-      timeoutMs: 45e3
+      timeoutMs: 12e4
     });
   }
 }
