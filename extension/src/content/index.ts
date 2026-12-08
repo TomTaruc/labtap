@@ -302,10 +302,22 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
 
   // Notify service worker on viewport resize so desktop calibration updates automatically
   let resizeTimer: number | null = null;
-  window.addEventListener("resize", () => {
+  const handleResize = () => {
     if (resizeTimer) window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
-      chrome.runtime.sendMessage({ type: "DESKTOP_LAYOUT_CHANGED", surface: detectDesktopSurface() }).catch(() => {});
+      // Cleanly detach orphaned listener if the extension was reloaded while this tab stayed open
+      if (!chrome.runtime?.id) {
+        window.removeEventListener("resize", handleResize);
+        return;
+      }
+      try {
+        chrome.runtime
+          .sendMessage({ type: "DESKTOP_LAYOUT_CHANGED", surface: detectDesktopSurface() })
+          .catch(() => {});
+      } catch {
+        window.removeEventListener("resize", handleResize);
+      }
     }, 250);
-  });
+  };
+  window.addEventListener("resize", handleResize);
 }
