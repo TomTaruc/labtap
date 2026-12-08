@@ -1,0 +1,65 @@
+{
+  "manifest_version": 3,
+  "name": "LabPilot",
+  "version": "1.0.0",
+  "description": "Authorized Cengage MindTap & Skillable Virtual Lab automation engine with CDP control, computer vision, and verification.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Open LabPilot Side Panel",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "sidePanel",
+    "debugger",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://*.labondemand.com/*",
+    "https://*.skillable.com/*",
+    "https://*.cengage.com/*",
+    "http://127.0.0.1:8765/*",
+    "http://127.0.0.1:4173/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.labondemand.com/*",
+        "https://*.skillable.com/*",
+        "https://*.cengage.com/*",
+        "http://127.0.0.1:4173/*"
+      ],
+      "js": ["content.js"],
+      "all_frames": false,
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "emergency-stop": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+X",
+        "windows": "Ctrl+Shift+X"
+      },
+      "description": "Emergency stop LabPilot automation and release all held inputs immediately"
+    }
+  }
+}

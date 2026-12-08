@@ -1,0 +1,1225 @@
+import { validateActionProposal } from "../shared/actionValidator";
+import { BackendClient } from "../shared/backendClient";
+import {
+  hasSurfaceLayoutChanged,
+  mapGuestImagePointToCdpViewport,
+  mapNormalizedGuestPointToCdpViewport,
+} from "../shared/coordinates";
+import { parseInstructionsLocally } from "../shared/instructionParser";
+import { redactSensitiveText } from "../shared/redaction";
+import {
+  computeBackoffDelayMs,
+  ExecutionStateMachine,
+  shouldEscalateRetry,
+} from "../shared/stateMachine";
+import { planTasksLocally, taskToProposal } from "../shared/taskPlanner";
+import type {
+  ActionProposal,
+  ActivityLogEntry,
+  AutomationMode,
+  BackendHealthStatus,
+  CompletionReport,
+  DesktopSurfaceInfo,
+  EngineSnapshot,
+  ExtensionSettings,
+  LabSnapshot,
+  StructuredTask,
+} from "../shared/types";
+import { CdpController } from "./cdpController";
+import { VirtualMachineManager } from "./vmManager";
+
+const CHECKPOINT_STORAGE_KEY = "labpilot_checkpoint_v1";
+const SETTINGS_STORAGE_KEY = "labpilot_settings_v1";
+
+export const DEFAULT_SETTINGS: ExtensionSettings = {
+  backendUrl: "http://127.0.0.1:8765",
+  backendToken: "",
+  calibrationHighlightEnabled: true,
+  maxRetriesPerTask: 3,
+  lowTimeWarningMinutes: 10,
+  aiConfig: {
+    provider: "local_deterministic",
+    externalAiEnabled: false,
+    model: "gemini-2.0-flash",
+    apiBase: "https://generativelanguage.googleapis.com/v1beta",
+    apiKey: "",
+    timeoutSeconds: 20,
+  },
+};
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export class AutomationEngine {
+  private fsm = new ExecutionStateMachine("IDLE");
+  private mode: AutomationMode = "ASSISTED_AUTOMATION";
+  private settings: ExtensionSettings = { ...DEFAULT_SETTINGS, aiConfig: { ...DEFAULT_SETTINGS.aiConfig } };
+  private backend = new BackendClient(DEFAULT_SETTINGS.backendUrl, DEFAULT_SETTINGS.backendToken);
+  private cdp = new CdpController();
+  private vmManager = new VirtualMachineManager();
+
+  private sessionId: string | null = null;
+  private boundTabId: number | null = null;
+  private lab: LabSnapshot | null = null;
+  private lastSurface: DesktopSurfaceInfo | null = null;
+  private tasks: StructuredTask[] = [];
+  private currentTaskId: string | null = null;
+  private pendingProposal: ActionProposal | null = null;
+  private pendingApprovalReason: string | null = null;
+  private screenState = "unknown";
+  private lastError: string | null = null;
+  private recommendedSolution: string | null = null;
+  private calibrationStatus: EngineSnapshot["calibrationStatus"] = "uncalibrated";
+  private report: CompletionReport | null = null;
+  private logs: ActivityLogEntry[] = [];
+  private pagesProcessed = new Set<number>();
+
+  private backendHealth: BackendHealthStatus = {
+    connected: false,
+    url: DEFAULT_SETTINGS.backendUrl,
+    version: null,
+    ocrAvailable: false,
+    ocrEngine: "unavailable",
+    opencvAvailable: false,
+    visionProvider: "offline",
+    lastCheckedAt: null,
+    error: "Not checked yet",
+  };
+
+  private stopRequested = false;
+  private pauseRequested = false;
+  private loopRunning = false;
+  private approvalResolver: ((approved: boolean) => void) | null = null;
+  private onSnapshotChanged?: (snapshot: EngineSnapshot) => void;
+
+  constructor(onSnapshotChanged?: (snapshot: EngineSnapshot) => void) {
+    this.onSnapshotChanged = onSnapshotChanged;
+  }
+
+  async hydrate(): Promise<void> {
+    try {
+      const stored = await chrome.storage.local.get([SETTINGS_STORAGE_KEY, CHECKPOINT_STORAGE_KEY]);
+      if (stored[SETTINGS_STORAGE_KEY]) {
+        const s = stored[SETTINGS_STORAGE_KEY] as Partial<ExtensionSettings>;
+        this.settings = {
+          ...DEFAULT_SETTINGS,
+          ...s,
+          aiConfig: { ...DEFAULT_SETTINGS.aiConfig, ...(s.aiConfig ?? {}) },
+        };
+        this.backend.configure(this.settings.backendUrl, this.settings.backendToken);
+      }
+      if (stored[CHECKPOINT_STORAGE_KEY]) {
+        const cp = stored[CHECKPOINT_STORAGE_KEY] as Partial<EngineSnapshot> & { pagesProcessed?: number[] };
+        if (cp.mode) this.mode = cp.mode;
+        if (Array.isArray(cp.tasks)) this.tasks = cp.tasks;
+        if (Array.isArray(cp.logs)) this.logs = cp.logs.slice(-80);
+        if (Array.isArray(cp.pagesProcessed)) this.pagesProcessed = new Set(cp.pagesProcessed);
+        if (cp.sessionId) this.sessionId = cp.sessionId;
+        // Never fabricate "running" after service worker restart: restore safely to PAUSED or IDLE
+        if (cp.state && ["ANALYZING", "PLANNING", "EXECUTING", "WAITING", "VERIFYING", "RETRYING"].includes(cp.state)) {
+          this.fsm = new ExecutionStateMachine("PAUSED");
+          this.addLog("Service worker restored", "Session checkpoint", "info", "Resumed safely in PAUSED state after worker restart.");
+        }
+      }
+    } catch {
+      // Storage unavailable in unit test environment without mock
+    }
+    await this.checkBackendHealth();
+    this.emitSnapshot();
+  }
+
+  getSettings(): ExtensionSettings {
+    return { ...this.settings, aiConfig: { ...this.settings.aiConfig } };
+  }
+
+  async updateSettings(next: Partial<ExtensionSettings>): Promise<ExtensionSettings> {
+    this.settings = {
+      ...this.settings,
+      ...next,
+      aiConfig: {
+        ...this.settings.aiConfig,
+        ...(next.aiConfig ?? {}),
+      },
+    };
+    this.backend.configure(this.settings.backendUrl, this.settings.backendToken);
+    // Persist settings WITHOUT storing transient lab passwords
+    await chrome.storage.local.set({ [SETTINGS_STORAGE_KEY]: this.settings }).catch(() => {});
+    await this.checkBackendHealth();
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.configureAiProvider(this.settings.aiConfig).catch(() => {});
+    }
+    this.emitSnapshot();
+    return this.getSettings();
+  }
+
+  async testAiProviderConnection(cfg?: ExtensionSettings["aiConfig"]) {
+    const targetCfg = cfg ?? this.settings.aiConfig;
+    if (!this.backendHealth.connected) {
+      if (targetCfg.provider === "local_deterministic") {
+        return {
+          ok: true,
+          provider: "local_deterministic",
+          model: "extension-local-deterministic",
+          capabilities: ["deterministic_rules", "dom_inspection"],
+          message: "Local extension deterministic engine ready (Python CV/OCR backend offline).",
+          latency_ms: 1,
+        };
+      }
+      return {
+        ok: false,
+        provider: targetCfg.provider,
+        model: targetCfg.model,
+        capabilities: [],
+        message: "Local backend is offline. Start the LabPilot backend before testing remote/local vision models.",
+        latency_ms: 0,
+      };
+    }
+    return this.backend.testAiConnection(targetCfg);
+  }
+
+  setMode(mode: AutomationMode): void {
+    this.mode = mode;
+    this.addLog("Mode changed", mode, "info");
+    this.persistCheckpoint();
+    this.emitSnapshot();
+  }
+
+  getSnapshot(): EngineSnapshot {
+    return {
+      state: this.fsm.state,
+      mode: this.mode,
+      sessionId: this.sessionId,
+      sessionActive:
+        this.sessionId !== null &&
+        !["IDLE", "STOPPED", "COMPLETED", "FAILED"].includes(this.fsm.state),
+      debuggerAttached: this.cdp.isAttached,
+      boundTabId: this.boundTabId,
+      lab: this.lab,
+      tasks: this.tasks.map((t) => ({ ...t })),
+      currentTaskId: this.currentTaskId,
+      pendingProposal: this.pendingProposal ? { ...this.pendingProposal } : null,
+      pendingApprovalReason: this.pendingApprovalReason,
+      screenState: this.screenState,
+      backend: { ...this.backendHealth },
+      logs: [...this.logs],
+      lastError: this.lastError,
+      recommendedSolution: this.recommendedSolution,
+      calibrationStatus: this.calibrationStatus,
+      report: this.report,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  handleDebuggerDetached(tabId: number, reason: string): void {
+    this.cdp.markDetached(tabId);
+    if (this.boundTabId === tabId && this.loopRunning) {
+      this.pauseRequested = true;
+      this.lastError = `Chrome debugger detached (${reason}).`;
+      this.recommendedSolution = "Click Resume to re-attach debugger to the laboratory tab, or continue manually.";
+      this.safeTransition("PAUSED", "Debugger detached");
+      this.addLog("Debugger detached", `Tab ${tabId}`, "warning", reason);
+      this.emitSnapshot();
+    }
+  }
+
+  handleLayoutChanged(surface: DesktopSurfaceInfo): void {
+    if (hasSurfaceLayoutChanged(this.lastSurface, surface)) {
+      this.lastSurface = surface;
+      if (this.lab) {
+        this.lab = { ...this.lab, desktopSurface: surface };
+      }
+      this.calibrationStatus = surface.detected ? "calibrated" : "stale";
+      this.addLog(
+        "Desktop recalibrated",
+        `${surface.renderType} ${Math.round(surface.viewportRect.width)}x${Math.round(surface.viewportRect.height)}`,
+        "info",
+        `DPR=${surface.devicePixelRatio}, Zoom=${surface.browserZoom}`
+      );
+      this.emitSnapshot();
+    }
+  }
+
+  async checkBackendHealth(): Promise<BackendHealthStatus> {
+    this.backendHealth = await this.backend.checkHealth();
+    this.emitSnapshot();
+    return this.backendHealth;
+  }
+
+  async refreshActiveLab(explicitTabId?: number): Promise<LabSnapshot | null> {
+    const tab = await this.resolveLabTab(explicitTabId);
+    if (!tab?.id) {
+      this.lab = null;
+      this.emitSnapshot();
+      return null;
+    }
+
+    const snap = await this.requestLabSnapshot(tab.id);
+    if (snap) {
+      this.boundTabId = tab.id;
+      this.lab = snap;
+      if (snap.desktopSurface.detected) {
+        this.lastSurface = snap.desktopSurface;
+        this.calibrationStatus = "calibrated";
+      } else {
+        this.calibrationStatus = "uncalibrated";
+      }
+      this.vmManager.syncFromResources(snap.availableVms, snap.activeVm);
+      if (snap.remainingMinutes !== null && snap.remainingMinutes <= this.settings.lowTimeWarningMinutes) {
+        this.addLog(
+          "Low remaining time",
+          snap.remainingTime,
+          "warning",
+          `Only ${snap.remainingMinutes} minutes remaining in laboratory session.`
+        );
+      }
+    }
+    this.emitSnapshot();
+    return snap;
+  }
+
+  async recalibrateDesktop(explicitTabId?: number): Promise<DesktopSurfaceInfo | null> {
+    const snap = await this.refreshActiveLab(explicitTabId);
+    if (!snap || !this.boundTabId) return null;
+    const surface = snap.desktopSurface;
+    this.lastSurface = surface;
+    this.calibrationStatus = surface.detected ? "calibrated" : "uncalibrated";
+
+    if (surface.detected && this.settings.calibrationHighlightEnabled) {
+      const center = mapNormalizedGuestPointToCdpViewport(0.5, 0.5, surface);
+      await this.sendToTab(this.boundTabId, {
+        type: "HIGHLIGHT_TARGET",
+        x: center.x,
+        y: center.y,
+        label: `Calibrated (${surface.intrinsicWidth}x${surface.intrinsicHeight})`,
+        durationMs: 1800,
+      }).catch(() => {});
+    }
+    this.addLog(
+      "Recalibrate desktop",
+      surface.detected ? `${surface.renderType} surface` : "No virtual desktop found",
+      surface.detected ? "verified" : "warning"
+    );
+    this.emitSnapshot();
+    return surface;
+  }
+
+  async start(mode?: AutomationMode, explicitTabId?: number): Promise<EngineSnapshot> {
+    if (mode) this.mode = mode;
+    if (this.loopRunning) return this.getSnapshot();
+
+    this.stopRequested = false;
+    this.pauseRequested = false;
+    this.lastError = null;
+    this.recommendedSolution = null;
+    this.cdp.resetAbort();
+
+    this.safeTransition("CONNECTING", "Starting automation");
+    this.emitSnapshot();
+
+    const snap = await this.refreshActiveLab(explicitTabId);
+    if (!snap || !snap.supported || !this.boundTabId) {
+      this.lastError = "No supported Cengage / Skillable laboratory tab detected.";
+      this.recommendedSolution = "Open an authorized labclient.labondemand.com or simulator tab and click Start again.";
+      this.safeTransition("FAILED", "Unsupported tab");
+      this.addLog("Start failed", "Active tab", "failed", this.lastError);
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+
+    if (snap.connectionStatus === "ended") {
+      this.lastError = "Laboratory session has already ended.";
+      this.safeTransition("STOPPED", "Lab ended");
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+
+    // Start backend session if connected & authenticated
+    await this.checkBackendHealth();
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      try {
+        const res = await this.backend.startSession({
+          lab_title: snap.labTitle,
+          tab_id: this.boundTabId,
+          mode: this.mode,
+          current_page: snap.currentPage,
+          total_pages: snap.totalPages,
+          active_vm: snap.activeVm,
+        });
+        this.sessionId = res.session_id;
+      } catch (err) {
+        this.sessionId = `local_${Date.now()}`;
+        this.addLog("Backend session fallback", "Local engine", "warning", redactSensitiveText(String(err)));
+      }
+    } else {
+      this.sessionId = `local_${Date.now()}`;
+    }
+
+    this.addLog(
+      "Automation started",
+      `${snap.labTitle} (Page ${snap.currentPage}/${snap.totalPages})`,
+      "info",
+      `Mode=${this.mode}`
+    );
+    this.persistCheckpoint();
+    this.emitSnapshot();
+
+    if (this.mode === "OBSERVATION_REVIEW") {
+      await this.analyzeAndPlanCurrentPage();
+      this.safeTransition("PAUSED", "Observation and review ready");
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+
+    void this.runAutomationLoop();
+    return this.getSnapshot();
+  }
+
+  async pause(reason = "Paused by user"): Promise<EngineSnapshot> {
+    this.pauseRequested = true;
+    if (this.approvalResolver) {
+      this.approvalResolver(false);
+      this.approvalResolver = null;
+    }
+    this.safeTransition("PAUSED", reason);
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.pauseSession(reason).catch(() => {});
+    }
+    this.addLog("Paused", "Execution", "info", reason);
+    this.persistCheckpoint();
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async resume(): Promise<EngineSnapshot> {
+    if (!this.boundTabId) {
+      return this.start(this.mode);
+    }
+    this.stopRequested = false;
+    this.pauseRequested = false;
+    this.lastError = null;
+    this.recommendedSolution = null;
+    this.cdp.resetAbort();
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.resumeSession("Resumed by user").catch(() => {});
+    }
+    this.addLog("Resumed", "Execution", "info");
+    if (!this.loopRunning) {
+      void this.runAutomationLoop();
+    }
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async stop(reason = "Stopped by user", isEmergency = false): Promise<EngineSnapshot> {
+    this.stopRequested = true;
+    this.pauseRequested = false;
+    this.pendingProposal = null;
+    this.pendingApprovalReason = null;
+
+    if (this.approvalResolver) {
+      this.approvalResolver(false);
+      this.approvalResolver = null;
+    }
+
+    this.backend.cancelAllRequests();
+    await this.cdp.emergencyReleaseAndDetach();
+
+    if (this.boundTabId) {
+      await this.sendToTab(this.boundTabId, { type: "CLEAR_HIGHLIGHT" }).catch(() => {});
+    }
+
+    this.fsm.forceStop(reason);
+    if (this.backendHealth.connected && this.settings.backendToken) {
+      await this.backend.stopSession(reason).catch(() => {});
+    }
+
+    this.addLog(
+      isEmergency ? "EMERGENCY STOP" : "Stopped",
+      "All active control sessions",
+      isEmergency ? "warning" : "info",
+      reason
+    );
+    this.generateReport();
+    this.persistCheckpoint();
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async returnControlToUser(): Promise<EngineSnapshot> {
+    await this.cdp.emergencyReleaseAndDetach();
+    if (this.boundTabId) {
+      await this.sendToTab(this.boundTabId, { type: "CLEAR_HIGHLIGHT" }).catch(() => {});
+    }
+    this.pauseRequested = true;
+    this.safeTransition("PAUSED", "Control returned to user");
+    this.addLog("Returned control", "User", "info", "Debugger detached and overlays cleared.");
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async executeSingleStep(explicitTabId?: number): Promise<EngineSnapshot> {
+    if (this.mode === "OBSERVATION_REVIEW") {
+      await this.reanalyzeScreen(explicitTabId);
+      return this.getSnapshot();
+    }
+    this.stopRequested = false;
+    this.pauseRequested = false;
+    this.cdp.resetAbort();
+
+    if (!this.lab || this.tasks.every((t) => t.status === "verified" || t.status === "skipped")) {
+      await this.refreshActiveLab(explicitTabId);
+      await this.analyzeAndPlanCurrentPage();
+    }
+
+    const nextTask = this.tasks.find((t) => t.status === "pending" || t.status === "failed");
+    if (!nextTask) {
+      this.addLog("Next Step", "No pending tasks", "info");
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+
+    await this.executeAndVerifyTask(nextTask, true);
+    if (this.fsm.state !== "STOPPED" && this.fsm.state !== "FAILED") {
+      this.safeTransition("PAUSED", "Single step completed");
+    }
+    this.persistCheckpoint();
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async retryFailedStep(): Promise<EngineSnapshot> {
+    const failed = this.tasks.find((t) => t.status === "failed" || t.status === "needs_review");
+    if (!failed) {
+      this.addLog("Retry", "No failed task to retry", "info");
+      this.emitSnapshot();
+      return this.getSnapshot();
+    }
+    failed.status = "pending";
+    failed.retryCount = 0;
+    failed.errorInfo = undefined;
+    this.lastError = null;
+    this.recommendedSolution = null;
+    await this.executeAndVerifyTask(failed, true);
+    this.persistCheckpoint();
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  async reanalyzeScreen(explicitTabId?: number): Promise<EngineSnapshot> {
+    await this.refreshActiveLab(explicitTabId);
+    await this.analyzeAndPlanCurrentPage();
+    this.emitSnapshot();
+    return this.getSnapshot();
+  }
+
+  approvePendingAction(approved: boolean): void {
+    if (this.approvalResolver) {
+      const fn = this.approvalResolver;
+      this.approvalResolver = null;
+      this.pendingApprovalReason = null;
+      fn(approved);
+    }
+  }
+
+  generateReport(): CompletionReport {
+    const verifiedCount = this.tasks.filter((t) => t.status === "verified").length;
+    const failedCount = this.tasks.filter((t) => t.status === "failed").length;
+    const needsReviewCount = this.tasks.filter((t) => t.status === "needs_review").length;
+    const remainingCount = this.tasks.filter((t) => t.status === "pending" || t.status === "in_progress").length;
+
+    this.report = {
+      generatedAt: new Date().toISOString(),
+      labTitle: this.lab?.labTitle ?? "Unknown Laboratory",
+      pagesProcessed: Array.from(this.pagesProcessed).sort((a, b) => a - b),
+      verifiedCount,
+      failedCount,
+      needsReviewCount,
+      remainingCount,
+      tasks: this.tasks.map((t) => ({
+        taskId: t.taskId,
+        page: t.instructionPage,
+        instruction: redactSensitiveText(t.originalInstruction),
+        status: t.status,
+        evidence: t.observedEvidence ? redactSensitiveText(t.observedEvidence) : undefined,
+        error: t.errorInfo ? redactSensitiveText(t.errorInfo) : undefined,
+      })),
+    };
+    this.emitSnapshot();
+    return this.report;
+  }
+
+  private async runAutomationLoop(): Promise<void> {
+    if (this.loopRunning) return;
+    this.loopRunning = true;
+
+    try {
+      while (!this.stopRequested && !this.pauseRequested) {
+        const snap = await this.refreshActiveLab(this.boundTabId ?? undefined);
+        if (!snap || !snap.supported) {
+          this.lastError = "Lost connection to laboratory tab.";
+          this.safeTransition("PAUSED", "Lab tab unavailable");
+          break;
+        }
+        if (snap.connectionStatus === "ended") {
+          this.safeTransition("COMPLETED", "Lab ended");
+          this.generateReport();
+          break;
+        }
+        if (snap.connectionStatus === "loading" || snap.connectionStatus === "disconnected") {
+          this.safeTransition("WAITING", `Lab is ${snap.connectionStatus}`);
+          this.emitSnapshot();
+          await sleep(1500);
+          continue;
+        }
+
+        // Analyze & plan current page if we don't have active pending tasks for this page
+        const currentPageTasks = this.tasks.filter((t) => t.instructionPage === snap.currentPage);
+        if (currentPageTasks.length === 0) {
+          await this.analyzeAndPlanCurrentPage();
+        }
+
+        const nextTask = this.tasks.find(
+          (t) => t.instructionPage === snap.currentPage && t.status === "pending"
+        );
+
+        if (!nextTask) {
+          // All tasks on this page are done
+          if (snap.currentPage >= snap.totalPages) {
+            this.safeTransition("COMPLETED", "All authorized pages completed");
+            this.addLog("Completed", `${snap.labTitle}`, "verified", "All planned pages verified.");
+            this.generateReport();
+            break;
+          }
+          // Safety guard against infinite loop if page didn't advance
+          this.safeTransition("PAUSED", "Page tasks complete; awaiting next page");
+          break;
+        }
+
+        const ok = await this.executeAndVerifyTask(nextTask, false);
+        if (!ok || this.stopRequested || this.pauseRequested) {
+          break;
+        }
+        await sleep(250);
+      }
+    } catch (err) {
+      if (!this.stopRequested) {
+        const msg = redactSensitiveText(err instanceof Error ? err.message : String(err));
+        this.lastError = msg;
+        this.recommendedSolution = "Inspect activity log, click Recalibrate Desktop, and Retry Failed Step.";
+        this.safeTransition("FAILED", msg);
+        this.addLog("Execution error", "Engine loop", "failed", msg);
+      }
+    } finally {
+      this.loopRunning = false;
+      this.persistCheckpoint();
+      this.emitSnapshot();
+    }
+  }
+
+  private async analyzeAndPlanCurrentPage(): Promise<void> {
+    if (!this.lab || !this.boundTabId) return;
+    this.safeTransition("ANALYZING", `Analyzing page ${this.lab.currentPage}`);
+    this.emitSnapshot();
+
+    // Inspect guest desktop frame via canvas capture (fast) or CDP screenshot
+    const frame = await this.captureDesktopFrame();
+    if (frame && this.backendHealth.connected && this.settings.backendToken) {
+      try {
+        const vision = await this.backend.analyzeVision({
+          image_base64: frame.dataUrl,
+          os_hint: this.lab.availableVms.find((v) => v.name === this.lab?.activeVm)?.osType ?? "unknown",
+          run_ocr: true,
+        });
+        this.screenState = vision.screen_state;
+        if (vision.is_login_screen) {
+          this.vmManager.updateLoginState(this.lab.activeVm, "login_screen");
+        } else if (vision.screen_state === "desktop_ready" || vision.screen_state === "terminal_active") {
+          this.vmManager.updateLoginState(this.lab.activeVm, "logged_in");
+        }
+      } catch {
+        // Continue deterministically even if vision call fails
+      }
+    }
+
+    this.safeTransition("PLANNING", `Planning page ${this.lab.currentPage}`);
+    const parsed = parseInstructionsLocally({
+      pageNumber: this.lab.currentPage,
+      totalPages: this.lab.totalPages,
+      blocks: this.lab.instructionBlocks,
+      rawText: this.lab.instructionText,
+      availableVms: this.lab.availableVms,
+      activeVm: this.lab.activeVm,
+    });
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: this.lab.activeVm,
+      availableVms: this.lab.availableVms,
+      vmScreenState: this.screenState,
+    });
+
+    // Replace only unverified tasks for current page while keeping historical verified tasks from prior pages
+    const priorOtherPages = this.tasks.filter((t) => t.instructionPage !== this.lab!.currentPage);
+    this.tasks = [...priorOtherPages, ...plan.tasks];
+    this.pagesProcessed.add(this.lab.currentPage);
+    this.pendingProposal = plan.nextProposal;
+
+    for (const w of plan.warnings) {
+      this.addLog("Planner notice", `Page ${this.lab.currentPage}`, "info", w);
+    }
+    this.addLog(
+      "Planned page",
+      `Page ${this.lab.currentPage}/${this.lab.totalPages}`,
+      "info",
+      `${plan.tasks.length} task(s): ${parsed.summary}`
+    );
+    this.persistCheckpoint();
+    this.emitSnapshot();
+  }
+
+  private async executeAndVerifyTask(task: StructuredTask, bypassAssistedPrompt: boolean): Promise<boolean> {
+    if (!this.boundTabId || !this.lab) return false;
+    this.currentTaskId = task.taskId;
+    task.status = "in_progress";
+
+    const proposal = taskToProposal(task, task.originalInstruction);
+    const validation = validateActionProposal(proposal, this.lab.desktopSurface);
+    if (!validation.valid) {
+      task.status = "failed";
+      task.errorInfo = validation.errors.join("; ");
+      this.lastError = task.errorInfo;
+      this.safeTransition("NEEDS_USER_INPUT", "Action blocked by safety validator");
+      this.addLog("Blocked unsafe action", task.targetElement, "failed", task.errorInfo);
+      return false;
+    }
+
+    const needsApproval =
+      !bypassAssistedPrompt &&
+      (this.mode === "ASSISTED_AUTOMATION" || validation.requiresConfirmation || task.requiresConfirmation);
+
+    if (needsApproval) {
+      this.pendingProposal = proposal;
+      this.pendingApprovalReason = validation.requiresConfirmation
+        ? "Confirmation required for sensitive/graded/destructive action."
+        : "Assisted mode: approve proposed action to execute.";
+      this.safeTransition("NEEDS_USER_INPUT", "Awaiting user approval");
+      this.emitSnapshot();
+
+      const approved = await new Promise<boolean>((resolve) => {
+        this.approvalResolver = resolve;
+      });
+      this.pendingProposal = null;
+      this.pendingApprovalReason = null;
+
+      if (!approved || this.stopRequested) {
+        task.status = "pending";
+        if (!this.stopRequested) this.safeTransition("PAUSED", "Action not approved");
+        return false;
+      }
+    }
+
+    const maxRetries = Math.max(1, this.settings.maxRetriesPerTask);
+
+    while (task.retryCount < maxRetries && !this.stopRequested && !this.pauseRequested) {
+      this.safeTransition("EXECUTING", task.targetElement);
+      this.emitSnapshot();
+
+      const beforeFrame = await this.captureDesktopFrame();
+      const beforePage = this.lab.currentPage;
+
+      try {
+        await this.performTaskAction(task, beforeFrame);
+      } catch (err) {
+        task.errorInfo = redactSensitiveText(err instanceof Error ? err.message : String(err));
+      }
+
+      if (this.stopRequested) return false;
+
+      this.safeTransition("WAITING", "Waiting for expected result");
+      this.emitSnapshot();
+      await sleep(320);
+
+      this.safeTransition("VERIFYING", task.verificationMethod);
+      this.emitSnapshot();
+
+      const verified = await this.verifyTaskOutcome(task, beforeFrame, beforePage);
+      if (verified.ok) {
+        task.status = "verified";
+        task.errorInfo = undefined;
+        task.observedEvidence = verified.evidence;
+        this.addLog(task.requiredAction, task.targetElement, "verified", verified.evidence);
+        return true;
+      }
+
+      task.retryCount += 1;
+      task.errorInfo = verified.reason;
+      this.addLog(
+        `Retry ${task.retryCount}/${maxRetries}`,
+        task.targetElement,
+        "warning",
+        verified.reason
+      );
+
+      if (shouldEscalateRetry(task.retryCount, { maxAttempts: maxRetries, baseDelayMs: 600, maxDelayMs: 4000 })) {
+        task.status = "failed";
+        this.lastError = `Failed after ${task.retryCount} attempts: ${verified.reason}`;
+        this.recommendedSolution =
+          verified.suggestedRecovery ||
+          "Verify the guest VM state manually, recalibrate desktop, and click Retry Failed Step.";
+        this.safeTransition("NEEDS_USER_INPUT", "Max retries reached");
+        this.addLog(task.requiredAction, task.targetElement, "failed", this.lastError);
+        return false;
+      }
+
+      this.safeTransition("RETRYING", `Backoff retry #${task.retryCount}`);
+      this.emitSnapshot();
+      await sleep(computeBackoffDelayMs(task.retryCount));
+    }
+
+    return false;
+  }
+
+  private async performTaskAction(
+    task: StructuredTask,
+    beforeFrame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null
+  ): Promise<void> {
+    if (!this.boundTabId || !this.lab) throw new Error("No bound lab tab.");
+
+    // 1. DOM-level instructions pane & Skillable chrome actions
+    if (task.requiredAction === "click_dom" || task.requiredAction === "navigate_next" || task.requiredAction === "navigate_prev") {
+      const sel =
+        task.domSelector ||
+        (task.requiredAction === "navigate_next"
+          ? "[data-labpilot='next-page'], #nextPageBtn, button.next-page"
+          : "[data-labpilot='prev-page'], #prevPageBtn, button.prev-page");
+      const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+        type: "EXECUTE_DOM_CLICK",
+        selector: sel,
+      });
+      if (!res?.ok) throw new Error(res?.error || `DOM click failed for ${task.targetElement}`);
+      return;
+    }
+
+    if (task.requiredAction === "verify_dom" || task.requiredAction === "read" || task.requiredAction === "inspect_result") {
+      await this.refreshActiveLab(this.boundTabId);
+      return;
+    }
+
+    if (task.requiredAction === "select_vm") {
+      const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+        type: "SELECT_VM",
+        vmName: task.inputValue || task.targetVm,
+      });
+      if (!res?.ok) throw new Error(res?.error || `Unable to select VM ${task.targetVm}`);
+      return;
+    }
+
+    if (task.requiredAction === "check_task") {
+      const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
+        type: "CHECK_INSTRUCTION_BOX",
+        selector: task.domSelector,
+        textHint: task.originalInstruction,
+      });
+      if (!res?.ok) throw new Error(res?.error || "Unable to check instruction box");
+      return;
+    }
+
+    // 2. Guest Virtual Desktop Actions via Chrome DevTools Protocol (CDP)
+    const surface = this.lab.desktopSurface;
+    if (!surface.detected) {
+      throw new Error("Virtual desktop surface not detected. Click Recalibrate Desktop.");
+    }
+
+    await this.cdp.attach(this.boundTabId);
+
+    if (task.requiredAction === "login_vm") {
+      const guard = this.vmManager.canAttemptLogin(task.targetVm);
+      if (!guard.allowed) {
+        throw new Error(guard.reason);
+      }
+
+      // First click the password box inside the VM canvas
+      const targetPt = await this.resolveGuestTargetCoords("Password field", surface, beforeFrame, { normX: 0.5, normY: 0.56 });
+      await this.highlightIfEnabled(targetPt.x, targetPt.y, "Password field");
+      await this.cdp.click(targetPt.x, targetPt.y);
+      await sleep(120);
+
+      // Prefer Skillable's built-in Type Password control if available
+      const credRes = await this.sendToTab<{
+        ok: boolean;
+        credential: { username: string | null; password: string | null; hasTypeTextControl: boolean };
+      }>(this.boundTabId, {
+        type: "GET_TRANSIENT_CREDENTIAL",
+        vmName: task.targetVm,
+      });
+
+      if (credRes?.credential?.hasTypeTextControl) {
+        await this.sendToTab(this.boundTabId, { type: "CLICK_TYPE_PASSWORD", vmName: task.targetVm });
+        await sleep(180);
+        await this.cdp.pressKey("Enter");
+        return;
+      }
+
+      if (!credRes?.credential?.password) {
+        throw new Error("No lab-supplied password found in Resources tab. LabPilot never invents passwords.");
+      }
+
+      // Type transient password via CDP and immediately discard reference
+      await this.cdp.typeText(credRes.credential.password, 25);
+      await sleep(80);
+      await this.cdp.pressKey("Enter");
+      return;
+    }
+
+    if (task.requiredAction === "open_app") {
+      const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.08, normY: 0.25 });
+      await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
+      await this.cdp.click(pt.x, pt.y, { clickCount: 2 });
+      return;
+    }
+
+    if (task.requiredAction === "run_command" || task.requiredAction === "type_text") {
+      // Focus active terminal/input area on guest canvas
+      const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.5, normY: 0.5 });
+      await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
+      await this.cdp.click(pt.x, pt.y);
+      await sleep(100);
+      const value = task.inputValue || "";
+      if (value) {
+        await this.cdp.typeText(value, 22);
+        if (task.requiredAction === "run_command") {
+          await sleep(60);
+          await this.cdp.pressKey("Enter");
+        }
+      }
+      return;
+    }
+
+    if (task.requiredAction === "key_combo" && task.inputValue) {
+      const keys = task.inputValue.split("+").map((k) => k.trim());
+      await this.cdp.pressKeyCombo(keys);
+      return;
+    }
+
+    // Default mouse click / double_click / right_click on visually matched target
+    const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.5, normY: 0.5 });
+    await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
+    if (task.requiredAction === "double_click") {
+      await this.cdp.click(pt.x, pt.y, { clickCount: 2 });
+    } else if (task.requiredAction === "right_click") {
+      await this.cdp.click(pt.x, pt.y, { button: "right" });
+    } else {
+      await this.cdp.click(pt.x, pt.y);
+    }
+  }
+
+  private async verifyTaskOutcome(
+    task: StructuredTask,
+    beforeFrame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null,
+    beforePage: number
+  ): Promise<{ ok: boolean; reason: string; evidence: string; suggestedRecovery?: string }> {
+    if (!this.boundTabId) return { ok: false, reason: "No bound tab", evidence: "" };
+    const afterLab = await this.refreshActiveLab(this.boundTabId);
+    if (!afterLab) return { ok: false, reason: "Could not read updated lab state", evidence: "" };
+
+    switch (task.verificationMethod) {
+      case "dom_settings_dialog_open":
+        return {
+          ok: afterLab.settingsDialogOpen,
+          reason: afterLab.settingsDialogOpen ? "Settings dialog opened" : "Settings dialog did not open",
+          evidence: `settingsDialogOpen=${afterLab.settingsDialogOpen}`,
+          suggestedRecovery: "Click the Settings gear icon in the instructions pane.",
+        };
+
+      case "dom_display_options_visible": {
+        const ok = afterLab.hasTextSizeOption && afterLab.hasColorModeOption;
+        return {
+          ok,
+          reason: ok
+            ? "Verified text-size and color-mode options visible (left unchanged)"
+            : "Display options not both visible in Settings dialog",
+          evidence: `hasTextSizeOption=${afterLab.hasTextSizeOption}, hasColorModeOption=${afterLab.hasColorModeOption}`,
+        };
+      }
+
+      case "dom_settings_dialog_closed": {
+        const ok = !afterLab.settingsDialogOpen && afterLab.instructionsPaneVisible;
+        return {
+          ok,
+          reason: ok ? "Settings dialog closed and instructions pane restored" : "Settings dialog still open",
+          evidence: `settingsDialogOpen=${afterLab.settingsDialogOpen}, instructionsPaneVisible=${afterLab.instructionsPaneVisible}`,
+        };
+      }
+
+      case "dom_page_incremented": {
+        const ok = afterLab.currentPage > beforePage;
+        return {
+          ok,
+          reason: ok
+            ? `Page increased from ${beforePage} to ${afterLab.currentPage}`
+            : `Page remained at ${afterLab.currentPage}`,
+          evidence: `page=${afterLab.currentPage}/${afterLab.totalPages}`,
+        };
+      }
+
+      case "dom_active_vm_matches": {
+        const ok = afterLab.activeVm.toLowerCase() === task.targetVm.toLowerCase();
+        return {
+          ok,
+          reason: ok ? `Active VM is ${afterLab.activeVm}` : `Active VM is ${afterLab.activeVm}, expected ${task.targetVm}`,
+          evidence: `activeVm=${afterLab.activeVm}`,
+        };
+      }
+
+      case "dom_checkbox_checked": {
+        const match = afterLab.instructionBlocks.find(
+          (b) => b.isCheckbox && b.text.toLowerCase().includes(task.originalInstruction.toLowerCase().slice(0, 20))
+        );
+        const ok = Boolean(match?.checked);
+        return {
+          ok,
+          reason: ok ? "Instruction checkbox confirmed checked" : "Checkbox did not become checked",
+          evidence: `checked=${ok}`,
+        };
+      }
+
+      default: {
+        // Guest VM visual + OCR verification via local backend
+        const afterFrame = await this.captureDesktopFrame();
+        if (afterFrame && this.backendHealth.connected && this.settings.backendToken) {
+          try {
+            const verdict = await this.backend.verifyTask({
+              task: {
+                task_id: task.taskId,
+                instruction_page: task.instructionPage,
+                original_instruction: task.originalInstruction,
+                target_vm: task.targetVm,
+                required_application: task.requiredApplication,
+                required_action: task.requiredAction,
+                target_element: task.targetElement,
+                input_value: task.inputValue ?? null,
+                expected_result: task.expectedResult,
+                verification_method: task.verificationMethod,
+              },
+              before_image_base64: beforeFrame?.dataUrl,
+              after_image_base64: afterFrame.dataUrl,
+            });
+            if (task.requiredAction === "login_vm") {
+              if (verdict.verified) {
+                this.vmManager.updateLoginState(task.targetVm, "logged_in");
+              } else {
+                this.vmManager.recordFailedLogin(task.targetVm);
+              }
+            }
+            return {
+              ok: verdict.verified,
+              reason: verdict.reason,
+              evidence: verdict.observed_evidence,
+              suggestedRecovery: verdict.suggested_recovery ?? undefined,
+            };
+          } catch (err) {
+            return {
+              ok: false,
+              reason: `Backend verification error: ${redactSensitiveText(String(err))}`,
+              evidence: "",
+            };
+          }
+        }
+
+        // Local fallback comparison if backend is offline: compare canvas dataUrl change
+        if (beforeFrame && afterFrame && beforeFrame.dataUrl !== afterFrame.dataUrl) {
+          return {
+            ok: true,
+            reason: "Guest desktop visual frame updated (local pixel change check; start backend for full OCR verification).",
+            evidence: "canvas_frame_changed=true",
+          };
+        }
+
+        return {
+          ok: false,
+          reason: "No visual change detected on guest desktop after action.",
+          evidence: "canvas_frame_changed=false",
+        };
+      }
+    }
+  }
+
+  private async resolveGuestTargetCoords(
+    query: string,
+    surface: DesktopSurfaceInfo,
+    frame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null,
+    fallbackNormalized: { normX: number; normY: number }
+  ): Promise<{ x: number; y: number }> {
+    if (frame && this.backendHealth.connected && this.settings.backendToken) {
+      try {
+        const vision = await this.backend.analyzeVision({
+          image_base64: frame.dataUrl,
+          target_query: query,
+          run_ocr: true,
+        });
+        if (vision.matched_target) {
+          return mapGuestImagePointToCdpViewport(
+            { x: vision.matched_target.center_x, y: vision.matched_target.center_y },
+            vision.image_width,
+            vision.image_height,
+            surface,
+            frame.isFullTab
+          );
+        }
+      } catch {
+        // Fallback to normalized desktop coordinates
+      }
+    }
+    return mapNormalizedGuestPointToCdpViewport(fallbackNormalized.normX, fallbackNormalized.normY, surface);
+  }
+
+  private async highlightIfEnabled(x: number, y: number, label: string): Promise<void> {
+    if (!this.settings.calibrationHighlightEnabled || !this.boundTabId) return;
+    await this.sendToTab(this.boundTabId, {
+      type: "HIGHLIGHT_TARGET",
+      x,
+      y,
+      label,
+      durationMs: 700,
+    }).catch(() => {});
+    await sleep(160);
+  }
+
+  private async captureDesktopFrame(): Promise<{
+    dataUrl: string;
+    width: number;
+    height: number;
+    isFullTab: boolean;
+  } | null> {
+    if (!this.boundTabId) return null;
+    try {
+      const canvasRes = await this.sendToTab<{
+        ok: boolean;
+        dataUrl?: string;
+        width?: number;
+        height?: number;
+      }>(this.boundTabId, { type: "CAPTURE_DESKTOP_CANVAS" });
+      if (canvasRes?.ok && canvasRes.dataUrl) {
+        return {
+          dataUrl: canvasRes.dataUrl,
+          width: canvasRes.width ?? this.lab?.desktopSurface.intrinsicWidth ?? 1,
+          height: canvasRes.height ?? this.lab?.desktopSurface.intrinsicHeight ?? 1,
+          isFullTab: false,
+        };
+      }
+    } catch {
+      // Fall through to CDP full-tab screenshot
+    }
+
+    if (this.cdp.isAttached) {
+      try {
+        const dataUrl = await this.cdp.captureScreenshotPng();
+        return {
+          dataUrl,
+          width: this.lab?.desktopSurface.viewportWidth ?? 1280,
+          height: this.lab?.desktopSurface.viewportHeight ?? 800,
+          isFullTab: true,
+        };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private async resolveLabTab(explicitTabId?: number): Promise<chrome.tabs.Tab | null> {
+    if (typeof explicitTabId === "number") {
+      try {
+        return await chrome.tabs.get(explicitTabId);
+      } catch {
+        // Fall through
+      }
+    }
+    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+    return tabs[0] ?? null;
+  }
+
+  private async requestLabSnapshot(tabId: number): Promise<LabSnapshot | null> {
+    try {
+      const res = await this.sendToTab<{ ok: boolean; snapshot: LabSnapshot }>(tabId, {
+        type: "GET_LAB_SNAPSHOT",
+        tabId,
+      });
+      if (res?.ok) return res.snapshot;
+    } catch {
+      // Content script might not be injected yet (e.g. tab open before extension install); inject cleanly
+      try {
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["content.js"] });
+        const retry = await this.sendToTab<{ ok: boolean; snapshot: LabSnapshot }>(tabId, {
+          type: "GET_LAB_SNAPSHOT",
+          tabId,
+        });
+        if (retry?.ok) return retry.snapshot;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  private sendToTab<T = unknown>(tabId: number, payload: unknown): Promise<T> {
+    return new Promise((resolve, reject) => {
+      chrome.tabs.sendMessage(tabId, payload, (response) => {
+        if (chrome.runtime.lastError) {
+          reject(new Error(chrome.runtime.lastError.message));
+        } else {
+          resolve(response as T);
+        }
+      });
+    });
+  }
+
+  private safeTransition(next: EngineSnapshot["state"], reason: string): void {
+    try {
+      this.fsm.transition(next, reason);
+    } catch {
+      if (next === "STOPPED") {
+        this.fsm.forceStop(reason);
+      } else {
+        this.fsm = new ExecutionStateMachine(next);
+      }
+    }
+  }
+
+  private addLog(
+    action: string,
+    target: string,
+    verification: ActivityLogEntry["verification"],
+    detail?: string
+  ): void {
+    this.logs.push({
+      id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: new Date().toISOString(),
+      action: redactSensitiveText(action),
+      target: redactSensitiveText(target),
+      verification,
+      detail: detail ? redactSensitiveText(detail) : undefined,
+    });
+    if (this.logs.length > 150) {
+      this.logs = this.logs.slice(-150);
+    }
+  }
+
+  private persistCheckpoint(): void {
+    const checkpoint = {
+      state: this.fsm.state,
+      mode: this.mode,
+      sessionId: this.sessionId,
+      tasks: this.tasks,
+      logs: this.logs.slice(-60),
+      pagesProcessed: Array.from(this.pagesProcessed),
+      updatedAt: new Date().toISOString(),
+    };
+    chrome.storage.local.set({ [CHECKPOINT_STORAGE_KEY]: checkpoint }).catch(() => {});
+  }
+
+  private emitSnapshot(): void {
+    this.onSnapshotChanged?.(this.getSnapshot());
+  }
+}

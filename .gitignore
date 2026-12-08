@@ -1,0 +1,22 @@
+# Dependencies & Virtual Environments
+node_modules/
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# Local secrets, tokens, and runtime databases (NEVER commit)
+backend/.labpilot_token
+backend/.env
+backend/data/
+*.sqlite3
+
+# Test & build temporary outputs
+e2e/test-results/
+e2e/playwright-report/
+LabPilot-v1.0.0.zip
+
+# OS & Editor clutter
+.DS_Store
+Thumbs.db
+*.log

@@ -1,0 +1,79 @@
+import { describe, expect, it } from "vitest";
+import { parseInstructionsLocally } from "../../src/shared/instructionParser";
+import { planTasksLocally } from "../../src/shared/taskPlanner";
+import type { ResourceVmInfo } from "../../src/shared/types";
+
+const VMS: ResourceVmInfo[] = [
+  { name: "SRV-01", osType: "windows", username: "Administrator", hasCredentials: true, isActive: true },
+  { name: "LINUX-02", osType: "linux", username: "student", hasCredentials: true, isActive: false },
+];
+
+describe("Instruction parsing & task planning", () => {
+  it("handles Section 11 Page 3 Settings acceptance scenario without attempting VM login", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 3,
+      totalPages: 11,
+      activeVm: "SRV-01",
+      availableVms: VMS,
+      blocks: [
+        { tag: "h2", text: "Changing the Display of the Instructions Pane", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 1 },
+        { tag: "p", text: "You can change the display of the instructions pane at any time without logging into the virtual machine.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        { tag: "p", text: "Click the Settings gear in the instructions pane to open display options for text-size and color-mode.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 3 },
+        { tag: "p", text: "Leave optional settings unchanged unless desired, close the Settings dialog, and click Next.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 4 },
+      ],
+    });
+
+    expect(parsed.involvesPaneSettings).toBe(true);
+    expect(parsed.involvesVmInteraction).toBe(false);
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "SRV-01",
+      availableVms: VMS,
+      vmScreenState: "login_screen",
+    });
+
+    expect(plan.tasks.map((t) => t.requiredAction)).toEqual([
+      "click_dom",
+      "verify_dom",
+      "click_dom",
+      "navigate_next",
+    ]);
+    expect(plan.tasks.some((t) => t.requiredAction === "login_vm")).toBe(false);
+    expect(plan.warnings.some((w) => w.toLowerCase().includes("login screen"))).toBe(true);
+  });
+
+  it("preserves exact command capitalization, paths, multi-VM switches, and destructive confirmation flags", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 5,
+      totalPages: 11,
+      activeVm: "SRV-01",
+      availableVms: VMS,
+      blocks: [
+        { tag: "p", text: "Switch to LINUX-02 and open Terminal.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 1 },
+        { tag: "code", text: "grep -i 'PermitRootLogin' /etc/ssh/sshd_config", isCode: true, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        { tag: "checkbox", text: "Verified SSH configuration", isCode: false, isTypeText: false, isCheckbox: true, checked: false, order: 3 },
+        { tag: "p", text: "Click End Lab to finish.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 4 },
+      ],
+    });
+
+    expect(parsed.involvesVmInteraction).toBe(true);
+    expect(parsed.requiredVms).toContain("LINUX-02");
+
+    const cmdStep = parsed.steps.find((s) => s.commands.length > 0);
+    expect(cmdStep?.commands[0]).toBe("grep -i 'PermitRootLogin' /etc/ssh/sshd_config");
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "SRV-01",
+      availableVms: VMS,
+      vmScreenState: "login_screen",
+    });
+
+    expect(plan.tasks[0].requiredAction).toBe("select_vm");
+    expect(plan.tasks[0].targetVm).toBe("LINUX-02");
+    expect(plan.tasks[1].requiredAction).toBe("login_vm");
+    const endLabTask = plan.tasks.find((t) => t.originalInstruction.includes("End Lab"));
+    expect(endLabTask?.requiresConfirmation).toBe(true);
+  });
+});

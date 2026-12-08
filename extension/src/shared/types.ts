@@ -1,0 +1,265 @@
+export type ExecutionState =
+  | "IDLE"
+  | "CONNECTING"
+  | "ANALYZING"
+  | "PLANNING"
+  | "EXECUTING"
+  | "WAITING"
+  | "VERIFYING"
+  | "RETRYING"
+  | "PAUSED"
+  | "NEEDS_USER_INPUT"
+  | "COMPLETED"
+  | "FAILED"
+  | "STOPPED";
+
+export type AutomationMode =
+  | "FULL_AUTOMATION"
+  | "ASSISTED_AUTOMATION"
+  | "OBSERVATION_REVIEW";
+
+export type ActionType =
+  | "read"
+  | "click"
+  | "double_click"
+  | "right_click"
+  | "drag"
+  | "scroll"
+  | "type_text"
+  | "key_combo"
+  | "open_app"
+  | "change_setting"
+  | "run_command"
+  | "inspect_result"
+  | "select_vm"
+  | "login_vm"
+  | "click_dom"
+  | "verify_dom"
+  | "navigate_next"
+  | "navigate_prev"
+  | "check_task"
+  | "wait"
+  | "pause_for_user";
+
+export type TaskStatus =
+  | "pending"
+  | "in_progress"
+  | "verified"
+  | "failed"
+  | "needs_review"
+  | "skipped";
+
+export interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DesktopSurfaceInfo {
+  detected: boolean;
+  renderType: "canvas" | "video" | "iframe" | "none";
+  selector: string;
+  viewportRect: BoundingBox;
+  iframeOffsetX: number;
+  iframeOffsetY: number;
+  intrinsicWidth: number;
+  intrinsicHeight: number;
+  devicePixelRatio: number;
+  browserZoom: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  letterbox: {
+    offsetX: number;
+    offsetY: number;
+    contentWidth: number;
+    contentHeight: number;
+  };
+  calibratedAt: string;
+}
+
+export interface ResourceVmInfo {
+  name: string;
+  osType: "windows" | "linux" | "unknown";
+  username?: string;
+  hasCredentials: boolean;
+  isActive: boolean;
+  loginState?: "unknown" | "login_screen" | "logged_in" | "locked";
+  failedLoginAttempts?: number;
+}
+
+export interface DomInstructionBlock {
+  tag: string;
+  text: string;
+  isCode: boolean;
+  isTypeText: boolean;
+  isCheckbox: boolean;
+  checked: boolean;
+  selector?: string;
+  order: number;
+}
+
+export interface LabSnapshot {
+  supported: boolean;
+  tabId: number | null;
+  url: string;
+  labTitle: string;
+  currentPage: number;
+  totalPages: number;
+  remainingTime: string;
+  remainingMinutes: number | null;
+  connectionStatus: "connected" | "loading" | "disconnected" | "ended" | "unknown";
+  activeTab: "instructions" | "resources" | "unknown";
+  activeVm: string;
+  availableVms: ResourceVmInfo[];
+  instructionsPaneVisible: boolean;
+  settingsDialogOpen: boolean;
+  hasTextSizeOption: boolean;
+  hasColorModeOption: boolean;
+  instructionText: string;
+  instructionBlocks: DomInstructionBlock[];
+  desktopSurface: DesktopSurfaceInfo;
+  capturedAt: string;
+}
+
+export interface ParsedStep {
+  stepIndex: number;
+  originalInstruction: string;
+  isOptional: boolean;
+  isQuestion: boolean;
+  requiresObservation: boolean;
+  isExplanatoryOnly: boolean;
+  isDestructive: boolean;
+  targetVm: string | null;
+  requiredApplication: string | null;
+  actionHint: ActionType;
+  exactValues: string[];
+  commands: string[];
+  uiTargets: string[];
+  prerequisites: number[];
+  alreadyCompleted: boolean;
+  domSelector?: string;
+}
+
+export interface ParsedInstructionPage {
+  pageNumber: number;
+  totalPages: number;
+  summary: string;
+  involvesVmInteraction: boolean;
+  involvesPaneSettings: boolean;
+  requiredVms: string[];
+  steps: ParsedStep[];
+}
+
+export interface StructuredTask {
+  taskId: string;
+  instructionPage: number;
+  originalInstruction: string;
+  targetVm: string;
+  requiredApplication: string;
+  requiredAction: ActionType;
+  targetElement: string;
+  inputValue?: string;
+  expectedResult: string;
+  verificationMethod: string;
+  dependencies: string[];
+  status: TaskStatus;
+  retryCount: number;
+  errorInfo?: string;
+  confidence: number;
+  requiresConfirmation: boolean;
+  isOptional: boolean;
+  domSelector?: string;
+  observedEvidence?: string;
+}
+
+export interface ActionProposal {
+  action: ActionType;
+  target: string;
+  machine: string;
+  inputValue?: string;
+  expectedResult: string;
+  confidence: number;
+  requiresConfirmation: boolean;
+  rationale: string;
+  targetCoords?: { x: number; y: number };
+}
+
+export interface ActivityLogEntry {
+  id: string;
+  timestamp: string;
+  action: string;
+  target: string;
+  verification: "pending" | "verified" | "failed" | "info" | "warning";
+  detail?: string;
+}
+
+export interface BackendHealthStatus {
+  connected: boolean;
+  url: string;
+  version: string | null;
+  ocrAvailable: boolean;
+  ocrEngine: string;
+  opencvAvailable: boolean;
+  visionProvider: string;
+  lastCheckedAt: string | null;
+  error: string | null;
+}
+
+export interface AiProviderConfig {
+  provider: "local_deterministic" | "local_vision_http" | "gemini_compatible";
+  externalAiEnabled: boolean;
+  model: string;
+  apiBase: string;
+  apiKey: string;
+  timeoutSeconds: number;
+}
+
+export interface ExtensionSettings {
+  backendUrl: string;
+  backendToken: string;
+  calibrationHighlightEnabled: boolean;
+  maxRetriesPerTask: number;
+  lowTimeWarningMinutes: number;
+  aiConfig: AiProviderConfig;
+}
+
+export interface CompletionReport {
+  generatedAt: string;
+  labTitle: string;
+  pagesProcessed: number[];
+  verifiedCount: number;
+  failedCount: number;
+  needsReviewCount: number;
+  remainingCount: number;
+  tasks: Array<{
+    taskId: string;
+    page: number;
+    instruction: string;
+    status: TaskStatus;
+    evidence?: string;
+    error?: string;
+  }>;
+}
+
+export interface EngineSnapshot {
+  state: ExecutionState;
+  mode: AutomationMode;
+  sessionId: string | null;
+  sessionActive: boolean;
+  debuggerAttached: boolean;
+  boundTabId: number | null;
+  lab: LabSnapshot | null;
+  tasks: StructuredTask[];
+  currentTaskId: string | null;
+  pendingProposal: ActionProposal | null;
+  pendingApprovalReason: string | null;
+  screenState: string;
+  backend: BackendHealthStatus;
+  logs: ActivityLogEntry[];
+  lastError: string | null;
+  recommendedSolution: string | null;
+  calibrationStatus: "uncalibrated" | "calibrated" | "stale";
+  report: CompletionReport | null;
+  updatedAt: string;
+}

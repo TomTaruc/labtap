@@ -1,0 +1,272 @@
+import type {
+  ActionProposal,
+  ParsedInstructionPage,
+  ResourceVmInfo,
+  StructuredTask,
+} from "./types";
+
+export interface LocalPlanResult {
+  tasks: StructuredTask[];
+  nextProposal: ActionProposal | null;
+  warnings: string[];
+}
+
+export function planTasksLocally(params: {
+  parsed: ParsedInstructionPage;
+  activeVm: string;
+  availableVms: ResourceVmInfo[];
+  vmScreenState: string;
+}): LocalPlanResult {
+  const { parsed, activeVm, availableVms, vmScreenState } = params;
+  const tasks: StructuredTask[] = [];
+  const warnings: string[] = [];
+  const page = parsed.pageNumber;
+
+  // Section 11 Reference Screenshot Acceptance Scenario:
+  // Instructions pane display settings (Settings gear -> verify text-size & color-mode -> close -> Next).
+  // Must NOT attempt VM login even if Administrator login screen is visible on the left!
+  if (parsed.involvesPaneSettings && !parsed.involvesVmInteraction) {
+    const t1 = `p${page}-open-settings`;
+    const t2 = `p${page}-verify-display-options`;
+    const t3 = `p${page}-close-settings`;
+    const t4 = `p${page}-next-page`;
+
+    tasks.push({
+      taskId: t1,
+      instructionPage: page,
+      originalInstruction: "Open the Settings dialog in the instructions pane.",
+      targetVm: "instructions_pane",
+      requiredApplication: "Skillable Instructions Pane",
+      requiredAction: "click_dom",
+      targetElement: "Settings gear button",
+      expectedResult: "Settings dialog opens and display options become visible",
+      verificationMethod: "dom_settings_dialog_open",
+      dependencies: [],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.98,
+      requiresConfirmation: false,
+      isOptional: false,
+      domSelector: "[data-labpilot='settings-gear'], button[aria-label*='Settings' i], .settings-gear, #settingsBtn",
+    });
+
+    tasks.push({
+      taskId: t2,
+      instructionPage: page,
+      originalInstruction:
+        "Verify that text-size and color-mode options are visible; leave optional display settings unchanged.",
+      targetVm: "instructions_pane",
+      requiredApplication: "Skillable Instructions Pane",
+      requiredAction: "verify_dom",
+      targetElement: "Text size and color mode options",
+      expectedResult: "Text size and color mode controls are visible and unchanged",
+      verificationMethod: "dom_display_options_visible",
+      dependencies: [t1],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.98,
+      requiresConfirmation: false,
+      isOptional: false,
+    });
+
+    tasks.push({
+      taskId: t3,
+      instructionPage: page,
+      originalInstruction: "Close the Settings dialog and verify the instructions pane is restored.",
+      targetVm: "instructions_pane",
+      requiredApplication: "Skillable Instructions Pane",
+      requiredAction: "click_dom",
+      targetElement: "Close Settings button",
+      expectedResult: "Settings dialog is closed and instructions pane is restored",
+      verificationMethod: "dom_settings_dialog_closed",
+      dependencies: [t2],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.98,
+      requiresConfirmation: false,
+      isOptional: false,
+      domSelector: "[data-labpilot='settings-close'], .settings-dialog button[aria-label*='Close' i], #closeSettingsBtn",
+    });
+
+    if (page < parsed.totalPages) {
+      tasks.push({
+        taskId: t4,
+        instructionPage: page,
+        originalInstruction: `Click Next to proceed from page ${page} to page ${page + 1}.`,
+        targetVm: "instructions_pane",
+        requiredApplication: "Skillable Instructions Pane",
+        requiredAction: "navigate_next",
+        targetElement: "Next button",
+        expectedResult: `Page number increases to ${page + 1}`,
+        verificationMethod: "dom_page_incremented",
+        dependencies: [t3],
+        status: "pending",
+        retryCount: 0,
+        confidence: 0.98,
+        requiresConfirmation: false,
+        isOptional: false,
+        domSelector: "[data-labpilot='next-page'], button.next-page, #nextPageBtn",
+      });
+    }
+
+    if (vmScreenState === "login_screen") {
+      warnings.push(
+        "Administrator login screen is visible, but current instruction only targets the instructions pane; skipping VM login."
+      );
+    }
+
+    return {
+      tasks,
+      nextProposal: taskToProposal(
+        tasks[0],
+        "Current instruction is about changing instructions pane display via Settings gear; VM login is not required."
+      ),
+      warnings,
+    };
+  }
+
+  let prevTaskId: string | null = null;
+  let currentVm = activeVm || availableVms[0]?.name || "current_lab_vm";
+  let prependedSelectVm = false;
+  let prependedLoginVm = false;
+
+  if (parsed.involvesVmInteraction && parsed.requiredVms.length > 0) {
+    const neededVm = parsed.requiredVms[0];
+    if (neededVm.toLowerCase() !== currentVm.toLowerCase()) {
+      const selId = `p${page}-select-vm-${neededVm}`;
+      tasks.push({
+        taskId: selId,
+        instructionPage: page,
+        originalInstruction: `Switch active virtual machine to ${neededVm}.`,
+        targetVm: neededVm,
+        requiredApplication: "Skillable Resources Tab",
+        requiredAction: "select_vm",
+        targetElement: `VM ${neededVm}`,
+        inputValue: neededVm,
+        expectedResult: `Active virtual machine changes to ${neededVm}`,
+        verificationMethod: "dom_active_vm_matches",
+        dependencies: [],
+        status: "pending",
+        retryCount: 0,
+        confidence: 0.94,
+        requiresConfirmation: false,
+        isOptional: false,
+      });
+      prevTaskId = selId;
+      currentVm = neededVm;
+      prependedSelectVm = true;
+    }
+  }
+
+  if (parsed.involvesVmInteraction && vmScreenState === "login_screen") {
+    const loginId = `p${page}-login-${currentVm}`;
+    tasks.push({
+      taskId: loginId,
+      instructionPage: page,
+      originalInstruction: `Sign in to ${currentVm} using lab-supplied credentials.`,
+      targetVm: currentVm,
+      requiredApplication: "Guest OS Login Screen",
+      requiredAction: "login_vm",
+      targetElement: "Password field",
+      expectedResult: "Guest desktop becomes visible after sign-in",
+      verificationMethod: "vision_desktop_ready",
+      dependencies: prevTaskId ? [prevTaskId] : [],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.9,
+      requiresConfirmation: false,
+      isOptional: false,
+    });
+    prevTaskId = loginId;
+    prependedLoginVm = true;
+  }
+
+  for (const step of parsed.steps) {
+    if (step.isExplanatoryOnly || step.alreadyCompleted) continue;
+    if (step.isOptional && !step.isQuestion) continue;
+    if (prependedLoginVm && step.actionHint === "login_vm") continue;
+    if (prependedSelectVm && step.actionHint === "select_vm" && (!step.targetVm || step.targetVm.toLowerCase() === currentVm.toLowerCase())) {
+      continue;
+    }
+
+    const taskId = `p${page}-s${step.stepIndex}`;
+    const targetVm = step.targetVm || (parsed.involvesVmInteraction ? currentVm : "instructions_pane");
+    const targetElement = step.uiTargets[0] || step.requiredApplication || "active_window";
+    const inputValue = step.commands[0] ?? step.exactValues[0];
+    const requiresConfirmation = step.isDestructive || step.isQuestion;
+
+    let verificationMethod = "vision_visual_and_ocr";
+    if (step.actionHint === "navigate_next") verificationMethod = "dom_page_incremented";
+    else if (step.actionHint === "select_vm") verificationMethod = "dom_active_vm_matches";
+    else if (step.actionHint === "login_vm") verificationMethod = "vision_desktop_ready";
+    else if (step.actionHint === "check_task") verificationMethod = "dom_checkbox_checked";
+
+    tasks.push({
+      taskId,
+      instructionPage: page,
+      originalInstruction: step.originalInstruction,
+      targetVm,
+      requiredApplication: step.requiredApplication || (parsed.involvesVmInteraction ? "Guest OS" : "Instructions Pane"),
+      requiredAction: step.actionHint,
+      targetElement,
+      inputValue,
+      expectedResult:
+        step.actionHint === "run_command"
+          ? "Command executes and output is visible in terminal"
+          : step.actionHint === "open_app"
+          ? `${step.requiredApplication || "Application"} opens on guest desktop`
+          : step.actionHint === "check_task"
+          ? "Instruction checkbox is checked"
+          : "Expected UI state is visible",
+      verificationMethod,
+      dependencies: prevTaskId ? [prevTaskId] : [],
+      status: "pending",
+      retryCount: 0,
+      confidence: step.isQuestion ? 0.78 : 0.9,
+      requiresConfirmation,
+      isOptional: step.isOptional,
+      domSelector: step.domSelector,
+    });
+    prevTaskId = taskId;
+  }
+
+  if (page < parsed.totalPages && !tasks.some((t) => t.requiredAction === "navigate_next")) {
+    tasks.push({
+      taskId: `p${page}-next-page`,
+      instructionPage: page,
+      originalInstruction: `Click Next to proceed to page ${page + 1}.`,
+      targetVm: "instructions_pane",
+      requiredApplication: "Skillable Instructions Pane",
+      requiredAction: "navigate_next",
+      targetElement: "Next button",
+      expectedResult: `Page number increases to ${page + 1}`,
+      verificationMethod: "dom_page_incremented",
+      dependencies: prevTaskId ? [prevTaskId] : [],
+      status: "pending",
+      retryCount: 0,
+      confidence: 0.96,
+      requiresConfirmation: false,
+      isOptional: false,
+      domSelector: "[data-labpilot='next-page'], button.next-page, #nextPageBtn",
+    });
+  }
+
+  return {
+    tasks,
+    nextProposal: tasks[0] ? taskToProposal(tasks[0], "Next verified planned step on current instruction page.") : null,
+    warnings,
+  };
+}
+
+export function taskToProposal(task: StructuredTask, rationale: string): ActionProposal {
+  return {
+    action: task.requiredAction,
+    target: task.targetElement,
+    machine: task.targetVm,
+    inputValue: task.inputValue,
+    expectedResult: task.expectedResult,
+    confidence: task.confidence,
+    requiresConfirmation: task.requiresConfirmation,
+    rationale,
+  };
+}
