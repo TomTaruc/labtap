@@ -267,7 +267,7 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         ocr_text = ""
         if req.screenshot_base64:
             try:
-                max_w = 640 if ai_manager.provider == "local_vision_http" else 1280
+                max_w = 448 if ai_manager.provider == "local_vision_http" else 1280
                 img_bgr, cropped_b64 = crop_base64_image(req.screenshot_base64, req.surface_crop, max_width=max_w)
                 if ocr_engine.available:
                     _, ocr_text, _ = ocr_engine.extract(img_bgr, redact_sensitive=False)

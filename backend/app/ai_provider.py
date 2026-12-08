@@ -18,6 +18,17 @@ from .models import (
 )
 from .security import redact_text
 
+COMPACT_LOCAL_SYSTEM_PROMPT = """You are LabPilot automating a Cengage/Skillable virtual lab.
+Choose ONE exact next action as valid JSON only:
+{"action":"click_guest|double_click_guest|type_guest|key_combo_guest|select_vm|fill_instruction_input|click_dom|click_verify|navigate_next|wait|done_page|pause_for_user","reasoning":"short reason","target":"target name","machine":"vm name","norm_x":0.5,"norm_y":0.5,"text":null,"press_enter":true,"keys":[],"vm_name":null,"dom_selector":null,"semantic_target":null,"native_type_button_selector":null,"wait_ms":1500,"expected_result":"expected change","confidence":0.9,"requires_confirmation":false}
+Rules:
+- Check VM OCR first. If already root@ (#), skip sudo su and password.
+- Prefer native_type_button_selector from code_blocks when available.
+- Switch VM via select_vm before running another VM's commands.
+- Never fabricate textbox values; read from OCR or run hostname -I / ipconfig first.
+- Never navigate_next while check_your_work has passed < total; call click_verify first.
+- Set requires_confirmation=true for End Lab or destructive actions."""
+
 AGENT_SYSTEM_PROMPT = """You are LabPilot, an expert computer-use agent operating authorized Cengage MindTap / Skillable virtual laboratories.
 
 You receive:
@@ -353,16 +364,34 @@ class AiProviderManager:
         }
 
         is_local_ollama = self.provider == "local_vision_http"
-        inst_limit = 4000 if is_local_ollama else 7500
-        ocr_limit = 1600 if is_local_ollama else 2600
+        if is_local_ollama:
+            compact_state = {
+                "page": f"{req.page_number}/{req.total_pages}",
+                "has_next": req.has_next_page,
+                "active_vm": req.active_vm,
+                "vms": req.available_vms,
+                "check_your_work": req.check_your_work,
+                "code_blocks": req.code_blocks[:12],
+                "textboxes": req.text_inputs[:5],
+                "recent": [h.model_dump() for h in req.recent_history[-5:]],
+            }
+            return (
+                "STATE:\n"
+                + json.dumps(compact_state, separators=(",", ":"))
+                + "\nINSTRUCTIONS:\n"
+                + safe_instructions[:1800]
+                + "\nVM_SCREEN_OCR:\n"
+                + (safe_ocr[-900:] if safe_ocr else "(none)")
+                + "\nReturn JSON for the next single action:"
+            )
 
         return (
             "=== LAB STATE & STRUCTURED CONTROLS ===\n"
             + json.dumps(payload_summary, indent=2)
             + "\n\n=== FULL VISIBLE INSTRUCTIONS (INCLUDING EXPANDED HINTS) ===\n"
-            + safe_instructions[:inst_limit]
+            + safe_instructions[:7500]
             + "\n\n=== EXACT LOCAL OCR TEXT FROM ACTIVE VM SCREEN ===\n"
-            + (safe_ocr[-ocr_limit:] if safe_ocr else "(no OCR text detected)")
+            + (safe_ocr[-2600:] if safe_ocr else "(no OCR text detected)")
             + "\n\nChoose the SINGLE smallest, safest, most accurate next action to progress this lab. Return ONLY JSON."
         )
 
@@ -435,32 +464,40 @@ class AiProviderManager:
             raw_json_text = data["choices"][0]["message"]["content"]
 
         elif self.provider == "local_vision_http":
+            # Fast optimization for local CPU/iGPU Ollama: when RapidOCR already captured a pure text terminal
+            # (Kali/Linux/PowerShell), skip heavy image token encoding so Ollama answers in ~3-6s instead of 90s!
+            ocr_l = ocr_text.lower()
+            is_text_terminal = bool(ocr_text.strip()) and any(
+                k in ocr_l for k in ("@kali", "labuser@", "root@", "last login:", "powershell", "c:\\users\\", "~]$", "~#")
+            ) and not any(k in ocr_l for k in ("wazuh", "dashboard", "chrome", "firefox", "edge", "deploy new agent"))
+
+            send_image = cropped_image_b64 if (cropped_image_b64 and not is_text_terminal) else None
             is_chat = self.local_vision_url.rstrip("/").endswith("/api/chat")
             if is_chat:
                 msg: dict[str, Any] = {"role": "user", "content": user_prompt}
-                if cropped_image_b64:
-                    msg["images"] = [cropped_image_b64]
+                if send_image:
+                    msg["images"] = [send_image]
                 payload: dict[str, Any] = {
                     "model": self.local_vision_model,
                     "format": "json",
                     "stream": False,
-                    "options": {"temperature": 0.1, "num_ctx": 8192},
+                    "options": {"temperature": 0.1, "num_ctx": 4096, "num_predict": 220},
                     "messages": [
-                        {"role": "system", "content": AGENT_SYSTEM_PROMPT},
+                        {"role": "system", "content": COMPACT_LOCAL_SYSTEM_PROMPT},
                         msg,
                     ],
                 }
             else:
                 payload = {
                     "model": self.local_vision_model,
-                    "system": AGENT_SYSTEM_PROMPT,
+                    "system": COMPACT_LOCAL_SYSTEM_PROMPT,
                     "prompt": user_prompt,
                     "format": "json",
                     "stream": False,
-                    "options": {"temperature": 0.1, "num_ctx": 8192},
+                    "options": {"temperature": 0.1, "num_ctx": 4096, "num_predict": 220},
                 }
-                if cropped_image_b64:
-                    payload["images"] = [cropped_image_b64]
+                if send_image:
+                    payload["images"] = [send_image]
 
             async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
                 resp = await client.post(self.local_vision_url, json=payload)
