@@ -1,6 +1,6 @@
 import type { LabSnapshot, ResourceVmInfo } from "../shared/types";
 import { detectDesktopSurface } from "./desktopSurface";
-import { extractInstructionBlocks, extractResourceVms } from "./instructionReader";
+import { extractInstructionBlocks, extractResourceVms, isElementTrulyVisible } from "./instructionReader";
 
 const SUPPORTED_HOSTS = ["labondemand.com", "skillable.com", "cengage.com", "127.0.0.1"];
 
@@ -15,43 +15,208 @@ export function isSupportedLabUrl(url: string): boolean {
   }
 }
 
-function queryText(selectors: string[]): string {
+function queryVisibleText(selectors: string[]): string {
   for (const sel of selectors) {
     const el = document.querySelector(sel);
-    const txt = el?.textContent?.trim();
-    if (txt) return txt;
+    if (el && isElementTrulyVisible(el)) {
+      const txt = el.textContent?.trim();
+      if (txt) return txt;
+    }
   }
   return "";
 }
 
-function parsePageIndicator(raw: string): { currentPage: number; totalPages: number } {
-  const m = raw.match(/(\d+)\s*(?:of|\/)\s*(\d+)/i);
+export function findVisibleNavButton(direction: "next" | "prev"): HTMLElement | null {
+  const explicitSelectors =
+    direction === "next"
+      ? [
+          "[data-labpilot='next-page']",
+          "#nextPageBtn",
+          "#next",
+          "button.next-page",
+          "button.nextButton",
+          ".next-button",
+          "button[aria-label*='Next' i]",
+        ]
+      : [
+          "[data-labpilot='prev-page']",
+          "#prevPageBtn",
+          "#previous",
+          "button.prev-page",
+          "button.previousButton",
+          ".previous-button",
+          "button[aria-label*='Previous' i]",
+        ];
+
+  for (const sel of explicitSelectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el && isElementTrulyVisible(el)) return el;
+  }
+
+  // Dynamic text search across all visible buttons/role=button (handles live Skillable "Next →" / "← Previous")
+  const pattern = direction === "next" ? /^\s*next(?:\s*[→>»])?\s*$/i : /^\s*(?:[←<«]\s*)?prev(?:ious)?\s*$/i;
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button'], a.btn, input[type='button']"));
+  for (const btn of candidates) {
+    if (!isElementTrulyVisible(btn)) continue;
+    const text = (btn.textContent || (btn as HTMLInputElement).value || btn.getAttribute("aria-label") || "").trim();
+    if (pattern.test(text)) return btn;
+  }
+  return null;
+}
+
+export function isButtonEnabled(el: HTMLElement | null): boolean {
+  if (!el || !isElementTrulyVisible(el)) return false;
+  if ((el as HTMLButtonElement).disabled) return false;
+  if (el.getAttribute("aria-disabled") === "true") return false;
+  if (el.classList.contains("disabled")) return false;
+  return true;
+}
+
+export function findVisibleSettingsGear(): HTMLElement | null {
+  const selectors = [
+    "[data-labpilot='settings-gear']",
+    "#settingsBtn",
+    "button[aria-label*='Settings' i]",
+    "button[title*='Settings' i]",
+    "[data-testid*='settings' i]",
+    ".settings-gear",
+    ".settingsButton",
+    "#settings",
+    "button .fa-cog",
+    "button .fa-gear",
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el && isElementTrulyVisible(el)) {
+      return el.closest("button, [role='button']") as HTMLElement || el;
+    }
+  }
+  // Live Skillable top-right instructions pane gear icon (button with SVG gear near top-right of instructions pane)
+  const rightButtons = Array.from(document.querySelectorAll<HTMLElement>("button, [role='button']")).filter((b) => {
+    if (!isElementTrulyVisible(b)) return false;
+    const r = b.getBoundingClientRect();
+    return r.left > window.innerWidth * 0.65 && r.top < 140 && r.width <= 44 && r.height <= 44;
+  });
+  for (const btn of rightButtons) {
+    const label = `${btn.getAttribute("aria-label") || ""} ${btn.getAttribute("title") || ""} ${btn.className || ""}`.toLowerCase();
+    if (label.includes("setting") || label.includes("gear") || label.includes("cog") || label.includes("display")) {
+      return btn;
+    }
+  }
+  // Rightmost icon button on the Instructions/Resources tab row (matching Skillable layout: ? then gear)
+  if (rightButtons.length >= 2) {
+    rightButtons.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    return rightButtons[rightButtons.length - 1];
+  }
+  return null;
+}
+
+export function findVisibleSettingsClose(): HTMLElement | null {
+  const selectors = [
+    "[data-labpilot='settings-close']",
+    "#closeSettingsBtn",
+    "[role='dialog'] button[aria-label*='Close' i]",
+    "[role='dialog'] button[title*='Close' i]",
+    ".settings-dialog button",
+    ".modal button.close",
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (el && isElementTrulyVisible(el)) return el;
+  }
+  const dlg = document.querySelector("[data-labpilot='settings-dialog'], .settings-dialog, #settingsDialog, [role='dialog']");
+  if (dlg && isElementTrulyVisible(dlg)) {
+    const btns = Array.from(dlg.querySelectorAll<HTMLElement>("button, [role='button']"));
+    const closeBtn = btns.find((b) => /close|done|ok|×|✕/i.test((b.textContent || b.getAttribute("aria-label") || "").trim()));
+    if (closeBtn) return closeBtn;
+  }
+  return null;
+}
+
+function parsePageInfo(hasNextPage: boolean, hasPrevPage: boolean): { currentPage: number; totalPages: number } {
+  const explicitRaw =
+    queryVisibleText([
+      "[data-labpilot='page-indicator']",
+      ".page-indicator",
+      "#pageIndicator",
+      ".pagination-status",
+      ".pageNumber",
+    ]) || (document.body.innerText.match(/Page\s+\d+\s+of\s+\d+/i)?.[0] ?? "");
+
+  const m = explicitRaw.match(/(\d+)\s*(?:of|\/)\s*(\d+)/i);
   if (m) {
     return {
       currentPage: Math.max(1, parseInt(m[1], 10)),
       totalPages: Math.max(1, parseInt(m[2], 10)),
     };
   }
-  return { currentPage: 1, totalPages: 1 };
+
+  // Check Skillable multi-page DOM containers (.page elements where one is .selected/.active)
+  const pages = Array.from(document.querySelectorAll<HTMLElement>(".page, .instruction-page, [data-page-index]"));
+  if (pages.length > 1) {
+    const activeIdx = pages.findIndex(
+      (p) => p.classList.contains("selected") || p.classList.contains("active") || isElementTrulyVisible(p)
+    );
+    return {
+      currentPage: activeIdx >= 0 ? activeIdx + 1 : 1,
+      totalPages: pages.length,
+    };
+  }
+
+  // Check progress bar aria-valuenow / aria-valuemax if present
+  const prog = document.querySelector<HTMLElement>("[role='progressbar'], progress");
+  if (prog) {
+    const now = parseFloat(prog.getAttribute("aria-valuenow") || (prog as HTMLProgressElement).value?.toString() || "");
+    const max = parseFloat(prog.getAttribute("aria-valuemax") || (prog as HTMLProgressElement).max?.toString() || "");
+    if (!Number.isNaN(now) && !Number.isNaN(max) && max > 1 && max <= 50 && Number.isInteger(max)) {
+      return { currentPage: Math.max(1, Math.round(now)), totalPages: Math.round(max) };
+    }
+  }
+
+  // Fallback: infer from Next/Previous button state so LabPilot ALWAYS knows more pages exist!
+  const currentPage = hasPrevPage ? 2 : 1;
+  const totalPages = hasNextPage ? currentPage + 1 : currentPage;
+  return { currentPage, totalPages };
 }
 
-function parseRemainingMinutes(raw: string): number | null {
-  if (!raw) return null;
-  // Formats: "01:42:15", "45:12", "1h 20m", "45 min"
+function detectRemainingTime(): { raw: string; minutes: number | null } {
+  const explicit = queryVisibleText([
+    "[data-labpilot='remaining-time']",
+    ".remaining-time",
+    "#remainingTime",
+    ".lab-timer",
+    ".timeRemaining",
+    "#timeRemaining",
+  ]);
+
+  let raw = explicit;
+  if (!raw) {
+    const bodyText = document.body.innerText || "";
+    const minRem = bodyText.match(/(\d+\s*(?:Hours?|Hrs?)\s*\d*\s*(?:Minutes?|Mins?)?\s*Remaining|\d+\s*(?:Minutes?|Mins?)\s*Remaining)/i);
+    if (minRem) {
+      raw = minRem[1].trim();
+    } else {
+      const clock = bodyText.match(/\b(\d{1,2}:\d{2}:\d{2})\b/);
+      if (clock) raw = clock[1];
+    }
+  }
+
+  if (!raw) return { raw: "", minutes: null };
+
   const hms = raw.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?/);
   if (hms) {
-    if (hms[3] !== undefined) {
-      return parseInt(hms[1], 10) * 60 + parseInt(hms[2], 10);
-    }
-    return parseInt(hms[1], 10);
+    const mins = hms[3] !== undefined ? parseInt(hms[1], 10) * 60 + parseInt(hms[2], 10) : parseInt(hms[1], 10);
+    return { raw, minutes: mins };
   }
-  const hm = raw.match(/(\d+)\s*h(?:ours?)?\s*(\d+)?\s*m?/i);
+  const hm = raw.match(/(\d+)\s*h(?:ours?|rs?)?\s*(\d+)?/i);
   if (hm) {
-    return parseInt(hm[1], 10) * 60 + (hm[2] ? parseInt(hm[2], 10) : 0);
+    return { raw, minutes: parseInt(hm[1], 10) * 60 + (hm[2] ? parseInt(hm[2], 10) : 0) };
   }
-  const mins = raw.match(/(\d+)\s*m(?:in)?/i);
-  if (mins) return parseInt(mins[1], 10);
-  return null;
+  const mins = raw.match(/(\d+)\s*m(?:in(?:ute)?s?)?/i);
+  if (mins) {
+    return { raw, minutes: parseInt(mins[1], 10) };
+  }
+  return { raw, minutes: null };
 }
 
 function detectConnectionStatus(): LabSnapshot["connectionStatus"] {
@@ -59,34 +224,23 @@ function detectConnectionStatus(): LabSnapshot["connectionStatus"] {
     .querySelector("[data-labpilot='connection-status'], .connection-status, #connectionStatus")
     ?.textContent?.toLowerCase();
 
-  const bodyText = (explicit || document.body.innerText || "").slice(0, 2500).toLowerCase();
+  const bodyText = (explicit || document.body.innerText || "").slice(0, 2000).toLowerCase();
 
-  if (bodyText.includes("lab has ended") || bodyText.includes("session ended") || bodyText.includes("lab completed")) {
+  if (bodyText.includes("lab has ended") || bodyText.includes("session ended") || bodyText.includes("your lab has expired")) {
     return "ended";
   }
-  if (bodyText.includes("disconnected") || bodyText.includes("connection lost") || bodyText.includes("offline")) {
+  if (bodyText.includes("disconnected from virtual machine") || bodyText.includes("connection lost")) {
     return "disconnected";
   }
-  if (
-    bodyText.includes("connecting to virtual machine") ||
-    bodyText.includes("starting lab") ||
-    bodyText.includes("hyper-v connectivity check") && bodyText.includes("loading")
-  ) {
+  if (bodyText.includes("connecting to virtual machine") || bodyText.includes("starting virtual machine")) {
     return "loading";
   }
   return "connected";
 }
 
-function isElementVisible(el: Element | null): boolean {
-  if (!el) return false;
-  const htmlEl = el as HTMLElement;
-  if (htmlEl.hidden) return false;
-  const style = window.getComputedStyle(htmlEl);
-  if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-    return false;
-  }
-  const rect = htmlEl.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+function computePageSignature(rawText: string, currentPage: number): string {
+  const normalized = rawText.replace(/\s+/g, " ").trim().slice(0, 220);
+  return `p${currentPage}:${normalized}`;
 }
 
 export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
@@ -94,45 +248,40 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
   const supported = isSupportedLabUrl(url);
 
   const labTitle =
-    queryText([
+    queryVisibleText([
       "[data-labpilot='lab-title']",
       ".lab-title",
       "#labTitle",
-      "header h1",
       ".header-title",
     ]) || document.title || "Virtual Laboratory";
 
-  const pageRaw =
-    queryText([
-      "[data-labpilot='page-indicator']",
-      ".page-indicator",
-      "#pageIndicator",
-      ".pagination-status",
-    ]) || (document.body.innerText.match(/Page\s+\d+\s+of\s+\d+/i)?.[0] ?? "Page 1 of 1");
-  const { currentPage, totalPages } = parsePageIndicator(pageRaw);
+  const nextBtn = findVisibleNavButton("next");
+  const prevBtn = findVisibleNavButton("prev");
+  const hasNextPage = isButtonEnabled(nextBtn);
+  const hasPrevPage = isButtonEnabled(prevBtn);
 
-  const remainingTime =
-    queryText([
-      "[data-labpilot='remaining-time']",
-      ".remaining-time",
-      "#remainingTime",
-      ".lab-timer",
-    ]) || "";
+  const { currentPage, totalPages } = parsePageInfo(hasNextPage, hasPrevPage);
+  const { raw: remainingTime, minutes: remainingMinutes } = detectRemainingTime();
 
-  const activeTabEl = document.querySelector("[data-labpilot='tab-resources'].active, .tab-resources.active, [aria-selected='true'][data-tab='resources']");
-  const activeTab: LabSnapshot["activeTab"] = activeTabEl ? "resources" : "instructions";
+  const resTabEl = Array.from(document.querySelectorAll<HTMLElement>("[role='tab'], button, a")).find(
+    (el) =>
+      isElementTrulyVisible(el) &&
+      /^resources$/i.test((el.textContent || "").trim()) &&
+      (el.classList.contains("active") || el.getAttribute("aria-selected") === "true")
+  );
+  const activeTab: LabSnapshot["activeTab"] = resTabEl ? "resources" : "instructions";
 
   const availableVms: ResourceVmInfo[] = extractResourceVms();
   const activeVm =
-    queryText(["[data-labpilot='active-vm']", ".active-vm-name", "#activeVmName"]) ||
+    queryVisibleText(["[data-labpilot='active-vm']", ".active-vm-name", "#activeVmName", ".machineName"]) ||
     availableVms.find((v) => v.isActive)?.name ||
     availableVms[0]?.name ||
     "current_lab_vm";
 
-  const settingsDialog = document.querySelector(
-    "[data-labpilot='settings-dialog'], .settings-dialog, #settingsDialog, [role='dialog'][aria-label*='Settings' i]"
-  );
-  const settingsDialogOpen = isElementVisible(settingsDialog);
+  const settingsDialog = Array.from(
+    document.querySelectorAll("[data-labpilot='settings-dialog'], .settings-dialog, #settingsDialog, [role='dialog']")
+  ).find((d) => isElementTrulyVisible(d)) ?? null;
+  const settingsDialogOpen = Boolean(settingsDialog);
 
   let hasTextSizeOption = false;
   let hasColorModeOption = false;
@@ -141,18 +290,19 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
     hasTextSizeOption =
       Boolean(settingsDialog.querySelector("[data-labpilot='text-size-option'], select[name*='text' i], input[name*='text' i]")) ||
       dlgText.includes("text size") ||
-      dlgText.includes("font size");
+      dlgText.includes("font size") ||
+      dlgText.includes("small") && dlgText.includes("large");
     hasColorModeOption =
       Boolean(settingsDialog.querySelector("[data-labpilot='color-mode-option'], select[name*='color' i], input[name*='theme' i]")) ||
       dlgText.includes("color mode") ||
       dlgText.includes("theme") ||
-      dlgText.includes("dark mode");
+      dlgText.includes("dark") && dlgText.includes("light");
   }
 
   const instructionsPane = document.querySelector(
-    "[data-labpilot='instructions-pane'], .instructions-pane, #instructionsPane, .lab-instructions"
+    "[data-labpilot='instructions-pane'], .instructions-pane, #instructionsPane, .lab-instructions, #instructions"
   );
-  const instructionsPaneVisible = instructionsPane ? isElementVisible(instructionsPane) : true;
+  const instructionsPaneVisible = instructionsPane ? isElementTrulyVisible(instructionsPane) : true;
 
   const { blocks, rawText } = extractInstructionBlocks();
   const desktopSurface = detectDesktopSurface();
@@ -164,8 +314,11 @@ export function captureLabSnapshot(tabId: number | null = null): LabSnapshot {
     labTitle,
     currentPage,
     totalPages,
+    hasNextPage,
+    hasPrevPage,
+    pageSignature: computePageSignature(rawText, currentPage),
     remainingTime,
-    remainingMinutes: parseRemainingMinutes(remainingTime),
+    remainingMinutes,
     connectionStatus: detectConnectionStatus(),
     activeTab,
     activeVm,

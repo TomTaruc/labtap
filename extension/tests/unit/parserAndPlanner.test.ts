@@ -76,4 +76,29 @@ describe("Instruction parsing & task planning", () => {
     const endLabTask = plan.tasks.find((t) => t.originalInstruction.includes("End Lab"));
     expect(endLabTask?.requiresConfirmation).toBe(true);
   });
+
+  it("handles live Cengage introductory Page 1 prose by planning ONLY navigate_next (zero bogus read/VM tasks)", () => {
+    const parsed = parseInstructionsLocally({
+      pageNumber: 1,
+      totalPages: 2,
+      activeVm: "current_lab_vm",
+      availableVms: [],
+      blocks: [
+        { tag: "h2", text: "Navigating the Cengage Virtual Lab interface", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 1 },
+        { tag: "p", text: "Welcome to Cengage Virtual Labs!", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 2 },
+        { tag: "p", text: "Cengage Virtual Labs may be a little different from other online learning materials you've experienced. With Cengage Virtual Labs, learning happens through hands-on exercises (also known as labs), rather than presentations or videos.", isCode: false, isTypeText: false, isCheckbox: false, checked: false, order: 3 },
+      ],
+    });
+
+    const plan = planTasksLocally({
+      parsed,
+      activeVm: "current_lab_vm",
+      availableVms: [],
+      vmScreenState: "unknown",
+      hasNextPage: true,
+    });
+
+    expect(plan.tasks).toHaveLength(1);
+    expect(plan.tasks[0].requiredAction).toBe("navigate_next");
+  });
 });

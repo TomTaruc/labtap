@@ -1,9 +1,50 @@
 import { clearCalibrationOverlay, showCalibrationOverlay } from "./calibrationOverlay";
 import { captureCanvasFrameIfAccessible, detectDesktopSurface } from "./desktopSurface";
-import { lookupTransientVmCredential } from "./instructionReader";
-import { captureLabSnapshot } from "./labDetector";
+import { isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
+import {
+  captureLabSnapshot,
+  findVisibleNavButton,
+  findVisibleSettingsClose,
+  findVisibleSettingsGear,
+} from "./labDetector";
 
-function clickElementSafely(selectors: string): { ok: boolean; matchedSelector?: string; error?: string } {
+function clickElementSafely(
+  selectors: string,
+  semanticTarget?: string
+): { ok: boolean; matchedSelector?: string; error?: string } {
+  // 1. Semantic live-Skillable matchers first (reliable regardless of CSS class changes)
+  if (semanticTarget === "next-page") {
+    const btn = findVisibleNavButton("next");
+    if (btn) {
+      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      btn.click();
+      return { ok: true, matchedSelector: "semantic:next-page" };
+    }
+  }
+  if (semanticTarget === "prev-page") {
+    const btn = findVisibleNavButton("prev");
+    if (btn) {
+      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      btn.click();
+      return { ok: true, matchedSelector: "semantic:prev-page" };
+    }
+  }
+  if (semanticTarget === "settings-gear") {
+    const gear = findVisibleSettingsGear();
+    if (gear) {
+      gear.click();
+      return { ok: true, matchedSelector: "semantic:settings-gear" };
+    }
+  }
+  if (semanticTarget === "settings-close") {
+    const closeBtn = findVisibleSettingsClose();
+    if (closeBtn) {
+      closeBtn.click();
+      return { ok: true, matchedSelector: "semantic:settings-close" };
+    }
+  }
+
+  // 2. Explicit CSS selector fallback
   const parts = selectors
     .split(",")
     .map((s) => s.trim())
@@ -11,7 +52,8 @@ function clickElementSafely(selectors: string): { ok: boolean; matchedSelector?:
 
   for (const sel of parts) {
     try {
-      const el = document.querySelector<HTMLElement>(sel);
+      const nodes = Array.from(document.querySelectorAll<HTMLElement>(sel));
+      const el = nodes.find((n) => isElementTrulyVisible(n)) || nodes[0];
       if (el) {
         el.scrollIntoView({ block: "nearest", inline: "nearest" });
         el.click();
@@ -21,30 +63,46 @@ function clickElementSafely(selectors: string): { ok: boolean; matchedSelector?:
       // Try next selector
     }
   }
-  return { ok: false, error: `No matching DOM element found for: ${selectors}` };
+  return { ok: false, error: `No matching DOM element found for: ${semanticTarget || selectors}` };
+}
+
+function findTabByLabel(labelRegex: RegExp): HTMLElement | null {
+  const candidates = Array.from(document.querySelectorAll<HTMLElement>("[role='tab'], button, a, li"));
+  return (
+    candidates.find(
+      (el) => isElementTrulyVisible(el) && labelRegex.test((el.textContent || "").trim())
+    ) ?? null
+  );
 }
 
 function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
-  // Open Resources tab if not already open
-  const resTab = document.querySelector<HTMLElement>(
-    "[data-labpilot='tab-resources'], .tab-resources, button[data-tab='resources']"
-  );
-  if (resTab && !resTab.classList.contains("active")) {
+  const resTab =
+    document.querySelector<HTMLElement>("[data-labpilot='tab-resources'], .tab-resources, button[data-tab='resources']") ||
+    findTabByLabel(/^resources$/i);
+
+  if (resTab && !resTab.classList.contains("active") && resTab.getAttribute("aria-selected") !== "true") {
     resTab.click();
   }
 
   const vmNodes = Array.from(
-    document.querySelectorAll<HTMLElement>("[data-labpilot='vm-item'], .vm-resource-item")
+    document.querySelectorAll<HTMLElement>(
+      "[data-labpilot='vm-item'], .vm-resource-item, .virtualMachine, .machine"
+    )
   );
   for (const node of vmNodes) {
-    const name = (node.dataset.vmName || node.querySelector("[data-labpilot='vm-name']")?.textContent || "").trim();
+    const name = (
+      node.dataset.vmName ||
+      node.dataset.machineName ||
+      node.querySelector("[data-labpilot='vm-name'], .vm-name, .machine-name")?.textContent ||
+      ""
+    ).trim();
     if (name.toLowerCase() === vmName.toLowerCase()) {
-      const btn = node.querySelector<HTMLElement>("button[data-labpilot='select-vm'], button") || node;
+      const btn = node.querySelector<HTMLElement>("button[data-labpilot='select-vm'], button, a") || node;
       btn.click();
-      // Return to Instructions tab so pane isn't left obscured
-      const instTab = document.querySelector<HTMLElement>(
-        "[data-labpilot='tab-instructions'], .tab-instructions, button[data-tab='instructions']"
-      );
+      const instTab =
+        document.querySelector<HTMLElement>(
+          "[data-labpilot='tab-instructions'], .tab-instructions, button[data-tab='instructions']"
+        ) || findTabByLabel(/^instructions$/i);
       if (instTab) instTab.click();
       return { ok: true };
     }
@@ -53,34 +111,97 @@ function selectVmInResources(vmName: string): { ok: boolean; error?: string } {
 }
 
 function clickTypePasswordButton(vmName: string): { ok: boolean; error?: string } {
+  // Open Resources tab momentarily if needed so Skillable's Type Password button is accessible
+  const resTab =
+    document.querySelector<HTMLElement>("[data-labpilot='tab-resources'], .tab-resources") ||
+    findTabByLabel(/^resources$/i);
+  const instTab =
+    document.querySelector<HTMLElement>("[data-labpilot='tab-instructions'], .tab-instructions") ||
+    findTabByLabel(/^instructions$/i);
+
+  const wasOnInstructions = Boolean(
+    instTab && (instTab.classList.contains("active") || instTab.getAttribute("aria-selected") === "true")
+  );
+  if (resTab && wasOnInstructions) resTab.click();
+
+  let clicked = false;
   const vmNodes = Array.from(
-    document.querySelectorAll<HTMLElement>("[data-labpilot='vm-item'], .vm-resource-item")
+    document.querySelectorAll<HTMLElement>(
+      "[data-labpilot='vm-item'], .vm-resource-item, .virtualMachine, .machine"
+    )
   );
   for (const node of vmNodes) {
-    const name = (node.dataset.vmName || node.querySelector("[data-labpilot='vm-name']")?.textContent || "").trim();
-    if (name.toLowerCase() === vmName.toLowerCase() || vmName === "current_lab_vm") {
-      const btn = node.querySelector<HTMLElement>("[data-labpilot='type-password']");
+    const name = (
+      node.dataset.vmName ||
+      node.dataset.machineName ||
+      node.querySelector("[data-labpilot='vm-name'], .vm-name")?.textContent ||
+      ""
+    ).trim();
+    if (name.toLowerCase() === vmName.toLowerCase() || vmName === "current_lab_vm" || vmNodes.length === 1) {
+      const btn = node.querySelector<HTMLElement>(
+        "[data-labpilot='type-password'], .typeText, button[title*='Type' i], [aria-label*='Type' i]"
+      );
       if (btn) {
         btn.click();
-        return { ok: true };
+        clicked = true;
+        break;
       }
     }
   }
-  return { ok: false, error: "No supported Type Password control found." };
+
+  if (!clicked) {
+    const anyTypeBtn = document.querySelector<HTMLElement>(
+      "[data-labpilot='type-password'], .typeText[title*='Password' i], button[title*='Type Password' i]"
+    );
+    if (anyTypeBtn) {
+      anyTypeBtn.click();
+      clicked = true;
+    }
+  }
+
+  if (wasOnInstructions && instTab) instTab.click();
+  return clicked ? { ok: true } : { ok: false, error: "No supported Type Password control found." };
+}
+
+function peekResourcesCredentials(vmName: string): {
+  username: string | null;
+  password: string | null;
+  hasTypeTextControl: boolean;
+} {
+  // First try without switching tabs
+  let cred = lookupTransientVmCredential(vmName);
+  if (cred.password || cred.hasTypeTextControl) return cred;
+
+  // On live Skillable, Resources tab content may be lazily rendered until clicked once
+  const resTab =
+    document.querySelector<HTMLElement>("[data-labpilot='tab-resources'], .tab-resources") ||
+    findTabByLabel(/^resources$/i);
+  const instTab =
+    document.querySelector<HTMLElement>("[data-labpilot='tab-instructions'], .tab-instructions") ||
+    findTabByLabel(/^instructions$/i);
+
+  if (resTab) {
+    resTab.click();
+    cred = lookupTransientVmCredential(vmName);
+    if (instTab) instTab.click();
+  }
+  return cred;
 }
 
 function checkInstructionCheckbox(selector?: string, textHint?: string): { ok: boolean; error?: string } {
   if (selector) {
     const el = document.querySelector<HTMLInputElement>(selector);
-    if (el && el.type === "checkbox") {
+    if (el && el.type === "checkbox" && isElementTrulyVisible(el)) {
       if (!el.checked) el.click();
       return { ok: true };
     }
   }
   if (textHint) {
-    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='checkbox']"));
+    const boxes = Array.from(document.querySelectorAll<HTMLInputElement>("input[type='checkbox']")).filter((b) =>
+      isElementTrulyVisible(b)
+    );
     for (const box of boxes) {
-      const label = (box.closest("label")?.textContent || "").toLowerCase();
+      const label = (box.closest("label")?.textContent || box.parentElement?.textContent || "").toLowerCase();
       if (label.includes(textHint.toLowerCase().slice(0, 24))) {
         if (!box.checked) box.click();
         return { ok: true };
@@ -109,7 +230,7 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
         return false;
 
       case "EXECUTE_DOM_CLICK":
-        sendResponse(clickElementSafely(String(message.selector || "")));
+        sendResponse(clickElementSafely(String(message.selector || ""), message.semanticTarget));
         return false;
 
       case "SELECT_VM":
@@ -121,7 +242,7 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
         return false;
 
       case "GET_TRANSIENT_CREDENTIAL":
-        sendResponse({ ok: true, credential: lookupTransientVmCredential(String(message.vmName || "current_lab_vm")) });
+        sendResponse({ ok: true, credential: peekResourcesCredentials(String(message.vmName || "current_lab_vm")) });
         return false;
 
       case "CHECK_INSTRUCTION_BOX":
@@ -156,9 +277,7 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
   window.addEventListener("resize", () => {
     if (resizeTimer) window.clearTimeout(resizeTimer);
     resizeTimer = window.setTimeout(() => {
-      chrome.runtime.sendMessage({ type: "DESKTOP_LAYOUT_CHANGED", surface: detectDesktopSurface() }).catch(() => {
-        // Service worker may be asleep; ignored safely
-      });
+      chrome.runtime.sendMessage({ type: "DESKTOP_LAYOUT_CHANGED", surface: detectDesktopSurface() }).catch(() => {});
     }, 250);
   });
 }

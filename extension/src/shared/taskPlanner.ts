@@ -16,8 +16,10 @@ export function planTasksLocally(params: {
   activeVm: string;
   availableVms: ResourceVmInfo[];
   vmScreenState: string;
+  hasNextPage?: boolean;
 }): LocalPlanResult {
   const { parsed, activeVm, availableVms, vmScreenState } = params;
+  const hasNext = params.hasNextPage ?? parsed.pageNumber < parsed.totalPages;
   const tasks: StructuredTask[] = [];
   const warnings: string[] = [];
   const page = parsed.pageNumber;
@@ -88,7 +90,7 @@ export function planTasksLocally(params: {
       domSelector: "[data-labpilot='settings-close'], .settings-dialog button[aria-label*='Close' i], #closeSettingsBtn",
     });
 
-    if (page < parsed.totalPages) {
+    if (hasNext) {
       tasks.push({
         taskId: t4,
         instructionPage: page,
@@ -97,7 +99,7 @@ export function planTasksLocally(params: {
         requiredApplication: "Skillable Instructions Pane",
         requiredAction: "navigate_next",
         targetElement: "Next button",
-        expectedResult: `Page number increases to ${page + 1}`,
+        expectedResult: `Page advances beyond page ${page}`,
         verificationMethod: "dom_page_incremented",
         dependencies: [t3],
         status: "pending",
@@ -182,8 +184,11 @@ export function planTasksLocally(params: {
   }
 
   for (const step of parsed.steps) {
-    if (step.isExplanatoryOnly || step.alreadyCompleted) continue;
+    // CRITICAL: Never turn pure explanatory / read-only prose paragraphs into executable VM tasks!
+    if (step.isExplanatoryOnly || step.alreadyCompleted || step.actionHint === "read") continue;
     if (step.isOptional && !step.isQuestion) continue;
+    // Avoid duplicating navigate_next here (added cleanly once at the end when hasNext is true)
+    if (step.actionHint === "navigate_next") continue;
     if (prependedLoginVm && step.actionHint === "login_vm") continue;
     if (prependedSelectVm && step.actionHint === "select_vm" && (!step.targetVm || step.targetVm.toLowerCase() === currentVm.toLowerCase())) {
       continue;
@@ -192,14 +197,17 @@ export function planTasksLocally(params: {
     const taskId = `p${page}-s${step.stepIndex}`;
     const targetVm = step.targetVm || (parsed.involvesVmInteraction ? currentVm : "instructions_pane");
     const targetElement = step.uiTargets[0] || step.requiredApplication || "active_window";
-    const inputValue = step.commands[0] ?? step.exactValues[0];
+    let inputValue = step.commands[0] ?? step.exactValues[0];
+    if (!inputValue && step.actionHint === "open_app" && step.requiredApplication) {
+      inputValue = step.requiredApplication;
+    }
     const requiresConfirmation = step.isDestructive || step.isQuestion;
 
     let verificationMethod = "vision_visual_and_ocr";
-    if (step.actionHint === "navigate_next") verificationMethod = "dom_page_incremented";
-    else if (step.actionHint === "select_vm") verificationMethod = "dom_active_vm_matches";
+    if (step.actionHint === "select_vm") verificationMethod = "dom_active_vm_matches";
     else if (step.actionHint === "login_vm") verificationMethod = "vision_desktop_ready";
     else if (step.actionHint === "check_task") verificationMethod = "dom_checkbox_checked";
+    else if (step.actionHint === "inspect_result") verificationMethod = "observation_check";
 
     tasks.push({
       taskId,
@@ -217,6 +225,8 @@ export function planTasksLocally(params: {
           ? `${step.requiredApplication || "Application"} opens on guest desktop`
           : step.actionHint === "check_task"
           ? "Instruction checkbox is checked"
+          : step.actionHint === "inspect_result"
+          ? "Observed state recorded from lab environment"
           : "Expected UI state is visible",
       verificationMethod,
       dependencies: prevTaskId ? [prevTaskId] : [],
@@ -230,16 +240,16 @@ export function planTasksLocally(params: {
     prevTaskId = taskId;
   }
 
-  if (page < parsed.totalPages && !tasks.some((t) => t.requiredAction === "navigate_next")) {
+  if (hasNext && !tasks.some((t) => t.requiredAction === "navigate_next")) {
     tasks.push({
       taskId: `p${page}-next-page`,
       instructionPage: page,
-      originalInstruction: `Click Next to proceed to page ${page + 1}.`,
+      originalInstruction: `Click Next to proceed to the next instruction page.`,
       targetVm: "instructions_pane",
       requiredApplication: "Skillable Instructions Pane",
       requiredAction: "navigate_next",
       targetElement: "Next button",
-      expectedResult: `Page number increases to ${page + 1}`,
+      expectedResult: `Instructions pane advances to the next page`,
       verificationMethod: "dom_page_incremented",
       dependencies: prevTaskId ? [prevTaskId] : [],
       status: "pending",

@@ -385,9 +385,11 @@ class InstructionParserAndPlanner:
             prev_task_id = login_id
 
         for step in req.parsed.steps:
-            if step.is_explanatory_only or step.already_completed:
+            if step.is_explanatory_only or step.already_completed or step.action_hint == ActionType.READ:
                 continue
             if step.is_optional and not step.is_question:
+                continue
+            if step.action_hint == ActionType.NAVIGATE_NEXT:
                 continue
 
             task_vm = step.target_vm or (current_vm if req.parsed.involves_vm_interaction else "instructions_pane")

@@ -53,7 +53,7 @@ function sleep(ms: number): Promise<void> {
 
 export class AutomationEngine {
   private fsm = new ExecutionStateMachine("IDLE");
-  private mode: AutomationMode = "ASSISTED_AUTOMATION";
+  private mode: AutomationMode = "FULL_AUTOMATION";
   private settings: ExtensionSettings = { ...DEFAULT_SETTINGS, aiConfig: { ...DEFAULT_SETTINGS.aiConfig } };
   private backend = new BackendClient(DEFAULT_SETTINGS.backendUrl, DEFAULT_SETTINGS.backendToken);
   private cdp = new CdpController();
@@ -64,6 +64,7 @@ export class AutomationEngine {
   private lab: LabSnapshot | null = null;
   private lastSurface: DesktopSurfaceInfo | null = null;
   private tasks: StructuredTask[] = [];
+  private plannedPageSignature: string | null = null;
   private currentTaskId: string | null = null;
   private pendingProposal: ActionProposal | null = null;
   private pendingApprovalReason: string | null = null;
@@ -312,6 +313,7 @@ export class AutomationEngine {
     this.pauseRequested = false;
     this.lastError = null;
     this.recommendedSolution = null;
+    this.plannedPageSignature = null;
     this.cdp.resetAbort();
 
     this.safeTransition("CONNECTING", "Starting automation");
@@ -399,6 +401,7 @@ export class AutomationEngine {
     this.pauseRequested = false;
     this.lastError = null;
     this.recommendedSolution = null;
+    this.plannedPageSignature = null;
     this.cdp.resetAbort();
     if (this.backendHealth.connected && this.settings.backendToken) {
       await this.backend.resumeSession("Resumed by user").catch(() => {});
@@ -467,7 +470,11 @@ export class AutomationEngine {
     this.pauseRequested = false;
     this.cdp.resetAbort();
 
-    if (!this.lab || this.tasks.every((t) => t.status === "verified" || t.status === "skipped")) {
+    if (
+      !this.lab ||
+      this.plannedPageSignature !== this.lab.pageSignature ||
+      this.tasks.every((t) => t.status === "verified" || t.status === "skipped")
+    ) {
       await this.refreshActiveLab(explicitTabId);
       await this.analyzeAndPlanCurrentPage();
     }
@@ -573,8 +580,11 @@ export class AutomationEngine {
           continue;
         }
 
-        // Analyze & plan current page if we don't have active pending tasks for this page
-        const currentPageTasks = this.tasks.filter((t) => t.instructionPage === snap.currentPage);
+        // Analyze & plan current page whenever the visible page changes or hasn't been planned yet
+        const currentPageTasks =
+          this.plannedPageSignature === snap.pageSignature
+            ? this.tasks.filter((t) => t.instructionPage === snap.currentPage)
+            : [];
         if (currentPageTasks.length === 0) {
           await this.analyzeAndPlanCurrentPage();
         }
@@ -585,7 +595,7 @@ export class AutomationEngine {
 
         if (!nextTask) {
           // All tasks on this page are done
-          if (snap.currentPage >= snap.totalPages) {
+          if (!snap.hasNextPage && snap.currentPage >= snap.totalPages) {
             this.safeTransition("COMPLETED", "All authorized pages completed");
             this.addLog("Completed", `${snap.labTitle}`, "verified", "All planned pages verified.");
             this.generateReport();
@@ -657,11 +667,15 @@ export class AutomationEngine {
       activeVm: this.lab.activeVm,
       availableVms: this.lab.availableVms,
       vmScreenState: this.screenState,
+      hasNextPage: this.lab.hasNextPage,
     });
 
-    // Replace only unverified tasks for current page while keeping historical verified tasks from prior pages
-    const priorOtherPages = this.tasks.filter((t) => t.instructionPage !== this.lab!.currentPage);
-    this.tasks = [...priorOtherPages, ...plan.tasks];
+    // Replace unverified tasks for current page while keeping historical verified tasks from prior pages
+    const priorVerified = this.tasks.filter(
+      (t) => t.status === "verified" && t.instructionPage !== this.lab!.currentPage
+    );
+    this.tasks = [...priorVerified, ...plan.tasks];
+    this.plannedPageSignature = this.lab.pageSignature;
     this.pagesProcessed.add(this.lab.currentPage);
     this.pendingProposal = plan.nextProposal;
 
@@ -727,6 +741,7 @@ export class AutomationEngine {
 
       const beforeFrame = await this.captureDesktopFrame();
       const beforePage = this.lab.currentPage;
+      const beforeSignature = this.lab.pageSignature;
 
       try {
         await this.performTaskAction(task, beforeFrame);
@@ -738,12 +753,12 @@ export class AutomationEngine {
 
       this.safeTransition("WAITING", "Waiting for expected result");
       this.emitSnapshot();
-      await sleep(320);
+      await sleep(350);
 
       this.safeTransition("VERIFYING", task.verificationMethod);
       this.emitSnapshot();
 
-      const verified = await this.verifyTaskOutcome(task, beforeFrame, beforePage);
+      const verified = await this.verifyTaskOutcome(task, beforeFrame, beforePage, beforeSignature);
       if (verified.ok) {
         task.status = "verified";
         task.errorInfo = undefined;
@@ -788,6 +803,15 @@ export class AutomationEngine {
 
     // 1. DOM-level instructions pane & Skillable chrome actions
     if (task.requiredAction === "click_dom" || task.requiredAction === "navigate_next" || task.requiredAction === "navigate_prev") {
+      let semanticTarget: string | undefined;
+      if (task.requiredAction === "navigate_next") semanticTarget = "next-page";
+      else if (task.requiredAction === "navigate_prev") semanticTarget = "prev-page";
+      else if (task.verificationMethod === "dom_settings_dialog_open" || /settings\s*gear/i.test(task.targetElement)) {
+        semanticTarget = "settings-gear";
+      } else if (task.verificationMethod === "dom_settings_dialog_closed" || /close\s*settings/i.test(task.targetElement)) {
+        semanticTarget = "settings-close";
+      }
+
       const sel =
         task.domSelector ||
         (task.requiredAction === "navigate_next"
@@ -796,6 +820,7 @@ export class AutomationEngine {
       const res = await this.sendToTab<{ ok: boolean; error?: string }>(this.boundTabId, {
         type: "EXECUTE_DOM_CLICK",
         selector: sel,
+        semanticTarget,
       });
       if (!res?.ok) throw new Error(res?.error || `DOM click failed for ${task.targetElement}`);
       return;
@@ -839,11 +864,11 @@ export class AutomationEngine {
         throw new Error(guard.reason);
       }
 
-      // First click the password box inside the VM canvas
-      const targetPt = await this.resolveGuestTargetCoords("Password field", surface, beforeFrame, { normX: 0.5, normY: 0.56 });
+      // Click Password field inside the VM canvas (matches OCR target or calibrated Windows login box at 48%, 54%)
+      const targetPt = await this.resolveGuestTargetCoords("Password field", surface, beforeFrame, { normX: 0.48, normY: 0.54 });
       await this.highlightIfEnabled(targetPt.x, targetPt.y, "Password field");
       await this.cdp.click(targetPt.x, targetPt.y);
-      await sleep(120);
+      await sleep(140);
 
       // Prefer Skillable's built-in Type Password control if available
       const credRes = await this.sendToTab<{
@@ -856,7 +881,7 @@ export class AutomationEngine {
 
       if (credRes?.credential?.hasTypeTextControl) {
         await this.sendToTab(this.boundTabId, { type: "CLICK_TYPE_PASSWORD", vmName: task.targetVm });
-        await sleep(180);
+        await sleep(220);
         await this.cdp.pressKey("Enter");
         return;
       }
@@ -866,16 +891,42 @@ export class AutomationEngine {
       }
 
       // Type transient password via CDP and immediately discard reference
-      await this.cdp.typeText(credRes.credential.password, 25);
-      await sleep(80);
+      await this.cdp.typeText(credRes.credential.password, 28);
+      await sleep(100);
       await this.cdp.pressKey("Enter");
       return;
     }
 
     if (task.requiredAction === "open_app") {
-      const pt = await this.resolveGuestTargetCoords(task.targetElement, surface, beforeFrame, { normX: 0.08, normY: 0.25 });
-      await this.highlightIfEnabled(pt.x, pt.y, task.targetElement);
-      await this.cdp.click(pt.x, pt.y, { clickCount: 2 });
+      // 1. Try visual OCR desktop icon match when backend is connected
+      const matchedPt = await this.tryResolveVisualTargetOnly(task.targetElement, surface, beforeFrame);
+      if (matchedPt) {
+        await this.highlightIfEnabled(matchedPt.x, matchedPt.y, task.targetElement);
+        await this.cdp.click(matchedPt.x, matchedPt.y, { clickCount: 2 });
+        return;
+      }
+
+      // 2. Universal Guest OS Search & Launch via CDP (works on Windows Hyper-V & Linux VMs without hardcoded icon positions!)
+      const vmInfo = this.lab.availableVms.find((v) => v.name.toLowerCase() === task.targetVm.toLowerCase());
+      const focusPt = mapNormalizedGuestPointToCdpViewport(0.5, 0.5, surface);
+      await this.highlightIfEnabled(focusPt.x, focusPt.y, `Launch ${task.requiredApplication}`);
+      await this.cdp.click(focusPt.x, focusPt.y);
+      await sleep(150);
+
+      const appQuery = (task.inputValue || task.requiredApplication || task.targetElement || "").trim();
+      if (vmInfo?.osType === "linux" && /terminal|bash/i.test(appQuery)) {
+        await this.cdp.pressKeyCombo(["Control", "Alt", "t"]);
+        return;
+      }
+
+      // Control+Escape reliably opens Windows Start Menu inside Hyper-V/RDP without host OS intercepting Win key
+      await this.cdp.pressKeyCombo(["Control", "Escape"]);
+      await sleep(650);
+      if (appQuery && !/start\s*menu/i.test(appQuery)) {
+        await this.cdp.typeText(appQuery, 30);
+        await sleep(550);
+        await this.cdp.pressKey("Enter");
+      }
       return;
     }
 
@@ -917,13 +968,21 @@ export class AutomationEngine {
   private async verifyTaskOutcome(
     task: StructuredTask,
     beforeFrame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null,
-    beforePage: number
+    beforePage: number,
+    beforeSignature?: string
   ): Promise<{ ok: boolean; reason: string; evidence: string; suggestedRecovery?: string }> {
     if (!this.boundTabId) return { ok: false, reason: "No bound tab", evidence: "" };
     const afterLab = await this.refreshActiveLab(this.boundTabId);
     if (!afterLab) return { ok: false, reason: "Could not read updated lab state", evidence: "" };
 
     switch (task.verificationMethod) {
+      case "observation_check":
+        return {
+          ok: true,
+          reason: "Observed current laboratory state",
+          evidence: `page=${afterLab.currentPage}, screen=${this.screenState}`,
+        };
+
       case "dom_settings_dialog_open":
         return {
           ok: afterLab.settingsDialogOpen,
@@ -953,13 +1012,14 @@ export class AutomationEngine {
       }
 
       case "dom_page_incremented": {
-        const ok = afterLab.currentPage > beforePage;
+        const contentChanged = Boolean(beforeSignature && afterLab.pageSignature !== beforeSignature);
+        const ok = afterLab.currentPage > beforePage || contentChanged;
         return {
           ok,
           reason: ok
-            ? `Page increased from ${beforePage} to ${afterLab.currentPage}`
-            : `Page remained at ${afterLab.currentPage}`,
-          evidence: `page=${afterLab.currentPage}/${afterLab.totalPages}`,
+            ? `Advanced to next instruction page (page ${afterLab.currentPage}/${afterLab.totalPages})`
+            : `Instructions pane remained on page ${afterLab.currentPage}`,
+          evidence: `page=${afterLab.currentPage}/${afterLab.totalPages}, contentChanged=${contentChanged}`,
         };
       }
 
@@ -1045,12 +1105,11 @@ export class AutomationEngine {
     }
   }
 
-  private async resolveGuestTargetCoords(
+  private async tryResolveVisualTargetOnly(
     query: string,
     surface: DesktopSurfaceInfo,
-    frame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null,
-    fallbackNormalized: { normX: number; normY: number }
-  ): Promise<{ x: number; y: number }> {
+    frame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null
+  ): Promise<{ x: number; y: number } | null> {
     if (frame && this.backendHealth.connected && this.settings.backendToken) {
       try {
         const vision = await this.backend.analyzeVision({
@@ -1068,9 +1127,20 @@ export class AutomationEngine {
           );
         }
       } catch {
-        // Fallback to normalized desktop coordinates
+        return null;
       }
     }
+    return null;
+  }
+
+  private async resolveGuestTargetCoords(
+    query: string,
+    surface: DesktopSurfaceInfo,
+    frame: { dataUrl: string; width: number; height: number; isFullTab: boolean } | null,
+    fallbackNormalized: { normX: number; normY: number }
+  ): Promise<{ x: number; y: number }> {
+    const matched = await this.tryResolveVisualTargetOnly(query, surface, frame);
+    if (matched) return matched;
     return mapNormalizedGuestPointToCdpViewport(fallbackNormalized.normX, fallbackNormalized.normY, surface);
   }
 

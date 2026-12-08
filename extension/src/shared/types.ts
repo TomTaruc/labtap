@@ -106,6 +106,9 @@ export interface LabSnapshot {
   labTitle: string;
   currentPage: number;
   totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+  pageSignature: string;
   remainingTime: string;
   remainingMinutes: number | null;
   connectionStatus: "connected" | "loading" | "disconnected" | "ended" | "unknown";

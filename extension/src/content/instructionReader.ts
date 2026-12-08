@@ -1,34 +1,105 @@
 import type { DomInstructionBlock, ResourceVmInfo } from "../shared/types";
 
-function getInstructionRoot(): Element | null {
-  const candidates = [
-    "[data-labpilot='instructions-content']",
-    "[data-labpilot='instructions-pane'] .instructions-body",
-    "#instructionsContent",
-    ".instructions-content",
-    "[data-labpilot='instructions-pane']",
-    ".instructions-pane",
-    ".lab-instructions",
-  ];
-  for (const sel of candidates) {
-    const el = document.querySelector(sel);
-    if (el) return el;
+export function isElementTrulyVisible(el: Element | null): boolean {
+  if (!el) return false;
+  const htmlEl = el as HTMLElement;
+  if (htmlEl.hidden) return false;
+  if (htmlEl.getAttribute("aria-hidden") === "true") return false;
+
+  // Walk up ancestors to reject elements inside hidden Skillable pages/tabs/dialogs
+  let curr: HTMLElement | null = htmlEl;
+  while (curr && curr !== document.body && curr !== document.documentElement) {
+    if (curr.hidden) return false;
+    const style = window.getComputedStyle(curr);
+    if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
+      return false;
+    }
+    curr = curr.parentElement;
   }
 
-  // Check accessible same-origin iframes (Skillable sometimes hosts instructions in an iframe)
+  const rect = htmlEl.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function getDocumentCandidates(): Document[] {
+  const docs: Document[] = [document];
   for (const frame of Array.from(document.querySelectorAll("iframe"))) {
     try {
-      const fDoc = frame.contentDocument;
-      if (!fDoc) continue;
-      for (const sel of candidates) {
-        const el = fDoc.querySelector(sel);
-        if (el) return el;
-      }
+      if (frame.contentDocument) docs.push(frame.contentDocument);
     } catch {
       // Cross-origin iframe
     }
   }
+  return docs;
+}
+
+function getInstructionRoot(): Element | null {
+  // Ordered from most-specific active page containers (Skillable / LOD) to general pane containers
+  const selectors = [
+    "[data-labpilot='instructions-content']",
+    "#instructionsContent",
+    ".page.selected",
+    ".page.active",
+    ".instruction-page.active",
+    ".instructionPage.selected",
+    "#instructions .active",
+    "#instructionsContentContainer",
+    ".instructions-content",
+    "[data-labpilot='instructions-pane']",
+    "#instructions",
+    ".instructions-pane",
+    ".lab-instructions",
+    "#labClientInstructions",
+    "[role='tabpanel']:not([hidden])",
+  ];
+
+  for (const doc of getDocumentCandidates()) {
+    for (const sel of selectors) {
+      const nodes = Array.from(doc.querySelectorAll(sel));
+      const visible = nodes.find((n) => isElementTrulyVisible(n) && (n.textContent || "").trim().length > 10);
+      if (visible) return visible;
+    }
+  }
+
+  // Fallback: locate the right-side pane that contains the visible "Next" button or "Instructions" tab
+  for (const doc of getDocumentCandidates()) {
+    const rightPane = Array.from(doc.querySelectorAll<HTMLElement>("aside, section, div")).find((el) => {
+      if (!isElementTrulyVisible(el)) return false;
+      const rect = el.getBoundingClientRect();
+      // Right-hand side pane characteristics
+      if (rect.left < window.innerWidth * 0.35 || rect.width < 220 || rect.width > window.innerWidth * 0.65) {
+        return false;
+      }
+      if (rect.height < window.innerHeight * 0.45) return false;
+      const txt = (el.innerText || "").toLowerCase();
+      return txt.includes("instructions") && (txt.includes("next") || txt.includes("previous") || txt.includes("remaining"));
+    });
+    if (rightPane) return rightPane;
+  }
+
   return null;
+}
+
+function isInsideHeaderOrFooterOrNav(el: Element): boolean {
+  const closestNav = el.closest(
+    "header, footer, nav, [role='tablist'], [role='dialog'], .pane-footer, .pane-header, .right-header, .tab-bar, .settings-dialog, .navigation, .footer"
+  );
+  if (closestNav) return true;
+  const txt = (el.textContent || "").trim().toLowerCase();
+  if (
+    txt === "instructions" ||
+    txt === "resources" ||
+    txt === "previous" ||
+    txt === "next" ||
+    txt === "← previous" ||
+    txt === "next →" ||
+    txt === "end" ||
+    txt === "× end" ||
+    /^\d+\s+minutes?\s+remaining$/i.test(txt)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; rawText: string } {
@@ -37,24 +108,28 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
     return { blocks: [], rawText: "" };
   }
 
-  // Note: Reading DOM nodes automatically captures content below the current scroll position
-  // without displacing the user's scroll position.
   const blocks: DomInstructionBlock[] = [];
   const rawLines: string[] = [];
   const seen = new Set<string>();
   let order = 0;
 
   const elements = root.querySelectorAll(
-    "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], input[type='checkbox']"
+    "h1, h2, h3, h4, p, li, pre, code, table tr, button[data-type-text], [data-labpilot='type-text'], .typeText, .type-text, span.copyable, input[type='checkbox']"
   );
 
   for (const el of Array.from(elements)) {
+    // CRITICAL: Skip hidden elements (e.g., inactive Skillable instruction pages in DOM!)
+    if (!isElementTrulyVisible(el)) continue;
+    if (isInsideHeaderOrFooterOrNav(el)) continue;
+
     const tag = el.tagName.toLowerCase();
 
     // Handle instruction task checkboxes
     if (tag === "input" && (el as HTMLInputElement).type === "checkbox") {
       const input = el as HTMLInputElement;
-      const labelEl = input.closest("label") || (input.id ? document.querySelector(`label[for='${input.id}']`) : null);
+      const labelEl =
+        input.closest("label") ||
+        (input.id ? el.ownerDocument.querySelector(`label[for='${CSS.escape(input.id)}']`) : null);
       const text = (labelEl?.textContent || input.getAttribute("aria-label") || "Checklist item").trim();
       const key = `chk:${text}`;
       if (seen.has(key)) continue;
@@ -67,15 +142,24 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
         isTypeText: false,
         isCheckbox: true,
         checked: input.checked,
-        selector: input.id ? `#${input.id}` : input.dataset.taskId ? `input[data-task-id='${input.dataset.taskId}']` : undefined,
+        selector: input.id
+          ? `#${input.id}`
+          : input.dataset.taskId
+          ? `input[data-task-id='${input.dataset.taskId}']`
+          : undefined,
         order,
       });
       rawLines.push(`[${input.checked ? "x" : " "}] ${text}`);
       continue;
     }
 
-    // Handle Skillable "Type Text" interactive controls
-    if (el.hasAttribute("data-type-text") || el.getAttribute("data-labpilot") === "type-text") {
+    // Handle Skillable "Type Text" interactive controls (data-type-text, .typeText, .type-text)
+    if (
+      el.hasAttribute("data-type-text") ||
+      el.getAttribute("data-labpilot") === "type-text" ||
+      el.classList.contains("typeText") ||
+      el.classList.contains("type-text")
+    ) {
       const text = (el.getAttribute("data-type-text") || el.textContent || "").trim();
       if (!text) continue;
       const key = `tt:${text}`;
@@ -139,47 +223,57 @@ export function extractInstructionBlocks(): { blocks: DomInstructionBlock[]; raw
 }
 
 export function extractResourceVms(): ResourceVmInfo[] {
-  const vmNodes = Array.from(
-    document.querySelectorAll<HTMLElement>(
-      "[data-labpilot='vm-item'], .vm-resource-item, .machine-list-item"
-    )
-  );
-
   const vms: ResourceVmInfo[] = [];
-  for (const node of vmNodes) {
-    const name = (
-      node.dataset.vmName ||
-      node.querySelector("[data-labpilot='vm-name'], .vm-name")?.textContent ||
-      node.textContent ||
-      ""
-    ).trim();
-    if (!name) continue;
+  const seenNames = new Set<string>();
 
-    const osAttr = (node.dataset.vmOs || node.textContent || "").toLowerCase();
-    const osType: ResourceVmInfo["osType"] = osAttr.includes("linux") || osAttr.includes("ubuntu") || osAttr.includes("centos")
-      ? "linux"
-      : osAttr.includes("win") || osAttr.includes("srv") || osAttr.includes("server") || osAttr.includes("dc")
-      ? "windows"
-      : "unknown";
-
-    const username = node.dataset.vmUser || node.querySelector("[data-labpilot='vm-user']")?.textContent?.trim() || undefined;
-    const hasCredentials = Boolean(
-      node.dataset.hasCredentials === "true" ||
-        node.querySelector("[data-labpilot='vm-password'], [data-labpilot='type-password'], .credential-password")
+  for (const doc of getDocumentCandidates()) {
+    const vmNodes = Array.from(
+      doc.querySelectorAll<HTMLElement>(
+        "[data-labpilot='vm-item'], .vm-resource-item, .machine-list-item, .virtualMachine, .machine, [data-machine-name]"
+      )
     );
-    const isActive =
-      node.classList.contains("active") ||
-      node.dataset.active === "true" ||
-      node.getAttribute("aria-current") === "true";
 
-    vms.push({
-      name,
-      osType,
-      username,
-      hasCredentials,
-      isActive,
-      loginState: "unknown",
-    });
+    for (const node of vmNodes) {
+      const name = (
+        node.dataset.vmName ||
+        node.dataset.machineName ||
+        node.querySelector("[data-labpilot='vm-name'], .vm-name, .machine-name, h3, h4, strong")?.textContent ||
+        ""
+      ).trim();
+      if (!name || seenNames.has(name.toLowerCase())) continue;
+      seenNames.add(name.toLowerCase());
+
+      const osAttr = (node.dataset.vmOs || node.textContent || "").toLowerCase();
+      const osType: ResourceVmInfo["osType"] =
+        osAttr.includes("linux") || osAttr.includes("ubuntu") || osAttr.includes("centos") || osAttr.includes("kali")
+          ? "linux"
+          : osAttr.includes("win") || osAttr.includes("srv") || osAttr.includes("server") || osAttr.includes("dc") || osAttr.includes("hyper-v")
+          ? "windows"
+          : "unknown";
+
+      const username =
+        node.dataset.vmUser ||
+        node.querySelector("[data-labpilot='vm-user'], .username")?.textContent?.trim() ||
+        undefined;
+      const hasCredentials = Boolean(
+        node.dataset.hasCredentials === "true" ||
+          node.querySelector("[data-labpilot='vm-password'], [data-labpilot='type-password'], .credential-password, .password, .typeText")
+      );
+      const isActive =
+        node.classList.contains("active") ||
+        node.classList.contains("selected") ||
+        node.dataset.active === "true" ||
+        node.getAttribute("aria-current") === "true";
+
+      vms.push({
+        name,
+        osType,
+        username,
+        hasCredentials,
+        isActive,
+        loginState: "unknown",
+      });
+    }
   }
 
   return vms;
@@ -187,27 +281,61 @@ export function extractResourceVms(): ResourceVmInfo[] {
 
 /**
  * Retrieves lab-supplied password ONLY transiently in memory for immediate guest login.
- * Never logged, stored, or included in LabSnapshot.
+ * Works on both the simulator and live Skillable Resources tab DOM structures.
  */
 export function lookupTransientVmCredential(vmName: string): {
   username: string | null;
   password: string | null;
   hasTypeTextControl: boolean;
 } {
-  const vmNodes = Array.from(
-    document.querySelectorAll<HTMLElement>("[data-labpilot='vm-item'], .vm-resource-item")
-  );
-  for (const node of vmNodes) {
-    const name = (node.dataset.vmName || node.querySelector("[data-labpilot='vm-name']")?.textContent || "").trim();
-    if (name.toLowerCase() === vmName.toLowerCase() || vmName === "current_lab_vm") {
-      const user = node.dataset.vmUser || node.querySelector("[data-labpilot='vm-user']")?.textContent?.trim() || null;
-      const pwdEl = node.querySelector<HTMLElement>("[data-labpilot='vm-password'], .credential-password");
-      const pwd = pwdEl?.dataset.secretValue || pwdEl?.textContent?.trim() || null;
-      const typeCtrl = node.querySelector<HTMLElement>("[data-labpilot='type-password']");
+  for (const doc of getDocumentCandidates()) {
+    const vmNodes = Array.from(
+      doc.querySelectorAll<HTMLElement>(
+        "[data-labpilot='vm-item'], .vm-resource-item, .virtualMachine, .machine"
+      )
+    );
+    for (const node of vmNodes) {
+      const name = (
+        node.dataset.vmName ||
+        node.dataset.machineName ||
+        node.querySelector("[data-labpilot='vm-name'], .vm-name, .machine-name")?.textContent ||
+        ""
+      ).trim();
+      if (
+        name.toLowerCase() === vmName.toLowerCase() ||
+        vmName === "current_lab_vm" ||
+        vmNodes.length === 1
+      ) {
+        const user =
+          node.dataset.vmUser ||
+          node.querySelector("[data-labpilot='vm-user'], .username")?.textContent?.trim() ||
+          null;
+        const pwdEl = node.querySelector<HTMLElement>(
+          "[data-labpilot='vm-password'], .credential-password, .passwordValue, [data-secret-value]"
+        );
+        const pwd = pwdEl?.dataset.secretValue || pwdEl?.textContent?.trim() || null;
+        const typeCtrl = node.querySelector<HTMLElement>(
+          "[data-labpilot='type-password'], .typeText, button[title*='Type' i], [aria-label*='Type' i]"
+        );
+        return {
+          username: user,
+          password: pwd,
+          hasTypeTextControl: Boolean(typeCtrl),
+        };
+      }
+    }
+
+    // Fallback for live Skillable Resources text layout ("Username: Administrator / Password: ...")
+    const allText = doc.body?.innerText || "";
+    const pwdMatch = allText.match(/Password\s*[:\t ]+([^\s\r\n]{4,64})/i);
+    const userMatch = allText.match(/User\s*name\s*[:\t ]+([^\s\r\n]{2,64})/i);
+    if (pwdMatch) {
       return {
-        username: user,
-        password: pwd,
-        hasTypeTextControl: Boolean(typeCtrl),
+        username: userMatch ? userMatch[1].trim() : null,
+        password: pwdMatch[1].trim(),
+        hasTypeTextControl: Boolean(
+          doc.querySelector("[data-labpilot='type-password'], .typeText[title*='Password' i], button[title*='Type Password' i]")
+        ),
       };
     }
   }
