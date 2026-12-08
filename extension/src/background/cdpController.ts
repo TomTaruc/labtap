@@ -213,13 +213,22 @@ export class CdpController {
   }
 
   async scroll(x: number, y: number, deltaX: number, deltaY: number): Promise<void> {
-    await this.send("Input.dispatchMouseEvent", {
-      type: "mouseWheel",
-      x,
-      y,
-      deltaX,
-      deltaY,
-    });
+    await this.moveMouse(x, y);
+    await sleep(40);
+    // Dispatch smooth incremental wheel ticks so guest OS browsers/windows reliably scroll
+    const steps = 3;
+    const stepX = Math.round(deltaX / steps);
+    const stepY = Math.round(deltaY / steps);
+    for (let i = 0; i < steps; i++) {
+      await this.send("Input.dispatchMouseEvent", {
+        type: "mouseWheel",
+        x,
+        y,
+        deltaX: stepX,
+        deltaY: stepY,
+      });
+      await sleep(70);
+    }
   }
 
   async pressKey(keyName: string): Promise<void> {

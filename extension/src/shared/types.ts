@@ -243,6 +243,7 @@ export type AgentActionKind =
   | "type_guest"
   | "key_combo_guest"
   | "scroll_guest"
+  | "scroll_instructions"
   | "select_vm"
   | "fill_instruction_input"
   | "click_dom"

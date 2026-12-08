@@ -679,15 +679,21 @@ export class AutomationEngine {
     this.safeTransition("ANALYZING", `Analyzing page ${this.lab.currentPage}`);
     this.emitSnapshot();
 
-    // Auto-expand collapsed Skillable hint panels ("Expand this hint for guidance...") to read exact commands
+    // Scroll entire instructions pane top-to-bottom and expand ALL collapsed hints so nothing below the fold is missed!
     try {
-      const exp = await this.sendToTab<{ ok: boolean; expanded?: number }>(this.boundTabId, {
-        type: "EXPAND_INSTRUCTION_HINTS",
-      });
-      if (exp?.expanded && exp.expanded > 0) {
+      const scan = await this.sendToTab<{ ok: boolean; scrolledSteps?: number; expandedHints?: number }>(
+        this.boundTabId,
+        { type: "SCAN_ENTIRE_INSTRUCTIONS" }
+      );
+      if (scan?.ok) {
         await sleep(250);
         await this.refreshActiveLab(this.boundTabId);
-        this.addLog("Expanded hints", `${exp.expanded} hint panel(s)`, "info");
+        this.addLog(
+          "Full page scan",
+          `Page ${this.lab?.currentPage ?? 1}`,
+          "info",
+          `Scrolled ${scan.scrolledSteps ?? 0} section(s), expanded ${scan.expandedHints ?? 0} hint(s)`
+        );
       }
     } catch {
       // Non-fatal
@@ -1538,6 +1544,7 @@ export class AutomationEngine {
       case "key_combo_guest":
         return "key_combo";
       case "scroll_guest":
+      case "scroll_instructions":
         return "scroll";
       case "select_vm":
         return "select_vm";
@@ -1569,16 +1576,23 @@ export class AutomationEngine {
     const snap = await this.refreshActiveLab(this.boundTabId);
     if (!snap || !snap.supported) return false;
 
-    // Auto-expand collapsed Skillable hints once per page signature so the AI sees all official commands
+    // Auto-scroll the ENTIRE instructions pane top-to-bottom & expand ALL hints once per page signature
+    // so the agent sees every single code block, textbox, VM switch, and Check Your Work item below the fold!
     if (!this.expandedHintPages.has(snap.pageSignature)) {
       try {
-        const exp = await this.sendToTab<{ ok: boolean; expanded?: number }>(this.boundTabId, {
-          type: "EXPAND_INSTRUCTION_HINTS",
-        });
-        if (exp?.expanded && exp.expanded > 0) {
+        const scan = await this.sendToTab<{ ok: boolean; scrolledSteps?: number; expandedHints?: number }>(
+          this.boundTabId,
+          { type: "SCAN_ENTIRE_INSTRUCTIONS" }
+        );
+        if (scan?.ok) {
           await this.interruptibleSleep(300);
           await this.refreshActiveLab(this.boundTabId);
-          this.addLog("Expanded hints", `${exp.expanded} hint panel(s)`, "info");
+          this.addLog(
+            "Full page scan",
+            `Page ${this.lab?.currentPage ?? snap.currentPage}`,
+            "info",
+            `Scrolled ${scan.scrolledSteps ?? 0} stop(s), expanded ${scan.expandedHints ?? 0} hint(s)`
+          );
         }
       } catch {
         // non-fatal
@@ -1810,9 +1824,19 @@ export class AutomationEngine {
           if (!surface.detected) throw new Error("Virtual desktop surface not detected.");
           await this.cdp.attach(this.boundTabId);
           const pt = mapNormalizedGuestPointToCdpViewport(decision.norm_x ?? 0.5, decision.norm_y ?? 0.5, surface);
-          await this.cdp.scroll(pt.x, pt.y, 0, decision.delta_y ?? 300);
-          await this.interruptibleSleep(350);
-          outcomeSummary = `Scrolled deltaY=${decision.delta_y ?? 300}`;
+          await this.cdp.scroll(pt.x, pt.y, 0, decision.delta_y ?? 450);
+          await this.interruptibleSleep(450);
+          outcomeSummary = `Scrolled guest VM deltaY=${decision.delta_y ?? 450}`;
+          break;
+        }
+
+        case "scroll_instructions": {
+          const res = await this.sendToTab<{ ok: boolean; scrollTop?: number }>(this.boundTabId, {
+            type: "SCROLL_INSTRUCTIONS",
+            deltaY: decision.delta_y ?? 400,
+          });
+          await this.interruptibleSleep(300);
+          outcomeSummary = `Scrolled instructions pane (scrollTop=${res?.scrollTop ?? 0})`;
           break;
         }
 

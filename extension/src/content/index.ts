@@ -1,6 +1,13 @@
 import { clearCalibrationOverlay, showCalibrationOverlay } from "./calibrationOverlay";
 import { captureCanvasFrameIfAccessible, detectDesktopSurface } from "./desktopSurface";
-import { expandCollapsedHints, getDocumentCandidates, isElementTrulyVisible, lookupTransientVmCredential } from "./instructionReader";
+import {
+  expandCollapsedHints,
+  getDocumentCandidates,
+  isElementTrulyVisible,
+  lookupTransientVmCredential,
+  scanEntireInstructionsPane,
+  scrollInstructionsPaneBy,
+} from "./instructionReader";
 import {
   captureLabSnapshot,
   findVisibleNavButton,
@@ -57,7 +64,7 @@ function clickElementSafely(
         const nodes = Array.from(doc.querySelectorAll<HTMLElement>(sel));
         const el = nodes.find((n) => isElementTrulyVisible(n)) || nodes[0];
         if (el) {
-          el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          el.scrollIntoView({ behavior: "instant", block: "center", inline: "nearest" });
           el.click();
           return { ok: true, matchedSelector: sel };
         }
@@ -351,6 +358,16 @@ if (!(window as unknown as Record<string, boolean>).__LABPILOT_CONTENT_READY__) 
 
       case "EXPAND_INSTRUCTION_HINTS":
         sendResponse({ ok: true, expanded: expandCollapsedHints() });
+        return false;
+
+      case "SCAN_ENTIRE_INSTRUCTIONS":
+        scanEntireInstructionsPane()
+          .then((result) => sendResponse({ ok: true, ...result }))
+          .catch((err) => sendResponse({ ok: false, error: String(err) }));
+        return true;
+
+      case "SCROLL_INSTRUCTIONS":
+        sendResponse(scrollInstructionsPaneBy(Number(message.deltaY || 350)));
         return false;
 
       case "FILL_INSTRUCTION_INPUT":

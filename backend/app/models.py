@@ -317,6 +317,7 @@ class AgentActionKind(str, Enum):
     TYPE_GUEST = "type_guest"
     KEY_COMBO_GUEST = "key_combo_guest"
     SCROLL_GUEST = "scroll_guest"
+    SCROLL_INSTRUCTIONS = "scroll_instructions"
     SELECT_VM = "select_vm"
     FILL_INSTRUCTION_INPUT = "fill_instruction_input"
     CLICK_DOM = "click_dom"

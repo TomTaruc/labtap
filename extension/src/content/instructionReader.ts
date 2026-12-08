@@ -149,6 +149,87 @@ export function expandCollapsedHints(): number {
  * stripping out embedded Skillable UI buttons ("Type", "Copy", SVG icons, sr-only tooltips)
  * so we NEVER extract garbage like "TypeCopysystemctl restart wazuh-dashboard".
  */
+export function findScrollableInstructionsContainer(): HTMLElement | null {
+  const root = getInstructionRoot();
+  const candidates: HTMLElement[] = [];
+  if (root instanceof HTMLElement) {
+    candidates.push(root);
+    let curr: HTMLElement | null = root.parentElement;
+    while (curr && curr !== curr.ownerDocument.body) {
+      candidates.push(curr);
+      curr = curr.parentElement;
+    }
+    const innerScrollables = Array.from(root.querySelectorAll<HTMLElement>("div, section, main, article"));
+    candidates.push(...innerScrollables);
+  }
+  for (const el of candidates) {
+    if (!isElementTrulyVisible(el)) continue;
+    const style = el.ownerDocument.defaultView?.getComputedStyle(el);
+    const overflowY = style?.overflowY || "";
+    if (
+      el.scrollHeight > el.clientHeight + 40 &&
+      (overflowY === "auto" || overflowY === "scroll" || el.scrollHeight > 600)
+    ) {
+      return el;
+    }
+  }
+  return root instanceof HTMLElement ? root : null;
+}
+
+/**
+ * Scrolls the entire Skillable instructions pane from top to bottom in viewport steps,
+ * expanding every collapsed hint and triggering any lazy-rendered code blocks, textboxes,
+ * and Check Your Work elements along the way, then restores scroll to the top.
+ */
+export async function scanEntireInstructionsPane(): Promise<{
+  scrolledSteps: number;
+  expandedHints: number;
+  totalHeight: number;
+}> {
+  const container = findScrollableInstructionsContainer();
+  let expandedHints = expandCollapsedHints();
+  if (!container) {
+    return { scrolledSteps: 0, expandedHints, totalHeight: 0 };
+  }
+
+  const origTop = container.scrollTop;
+  const viewH = Math.max(250, container.clientHeight || 500);
+  const stepH = Math.max(200, Math.floor(viewH * 0.8));
+  let scrolledSteps = 0;
+
+  container.scrollTop = 0;
+  await new Promise((r) => setTimeout(r, 120));
+  expandedHints += expandCollapsedHints();
+
+  let pos = 0;
+  // Re-read scrollHeight each iteration because expanding hints increases page height!
+  while (pos < container.scrollHeight && scrolledSteps < 25) {
+    pos += stepH;
+    container.scrollTop = Math.min(pos, container.scrollHeight);
+    scrolledSteps += 1;
+    await new Promise((r) => setTimeout(r, 140));
+    expandedHints += expandCollapsedHints();
+  }
+
+  // Return cleanly to original top so user isn't disoriented (individual actions scroll targets into view)
+  container.scrollTop = origTop;
+  return {
+    scrolledSteps,
+    expandedHints,
+    totalHeight: container.scrollHeight,
+  };
+}
+
+export function scrollInstructionsPaneBy(deltaY: number): { ok: boolean; scrollTop: number; scrollHeight: number } {
+  const container = findScrollableInstructionsContainer();
+  if (!container) {
+    window.scrollBy(0, deltaY);
+    return { ok: true, scrollTop: window.scrollY, scrollHeight: document.body.scrollHeight };
+  }
+  container.scrollTop = Math.max(0, Math.min(container.scrollHeight, container.scrollTop + deltaY));
+  return { ok: true, scrollTop: container.scrollTop, scrollHeight: container.scrollHeight };
+}
+
 export function extractCleanCommandText(el: Element): string {
   const attrVal = el.getAttribute("data-type-text") || el.getAttribute("data-clipboard-text");
   if (attrVal && attrVal.trim()) {

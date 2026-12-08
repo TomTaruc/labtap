@@ -20,9 +20,11 @@ from .security import redact_text
 
 COMPACT_LOCAL_SYSTEM_PROMPT = """You are LabPilot automating a Cengage/Skillable virtual lab.
 Choose ONE exact next action as valid JSON only:
-{"action":"click_guest|double_click_guest|type_guest|key_combo_guest|select_vm|fill_instruction_input|click_dom|click_verify|navigate_next|wait|done_page|pause_for_user","reasoning":"short reason","target":"target name","machine":"vm name","norm_x":0.5,"norm_y":0.5,"text":null,"press_enter":true,"keys":[],"vm_name":null,"dom_selector":null,"semantic_target":null,"native_type_button_selector":null,"wait_ms":1500,"expected_result":"expected change","confidence":0.9,"requires_confirmation":false}
+{"action":"click_guest|double_click_guest|type_guest|key_combo_guest|scroll_guest|scroll_instructions|select_vm|fill_instruction_input|click_dom|click_verify|navigate_next|wait|done_page|pause_for_user","reasoning":"short reason","target":"target name","machine":"vm name","norm_x":0.5,"norm_y":0.5,"text":null,"press_enter":true,"keys":[],"delta_y":null,"vm_name":null,"dom_selector":null,"semantic_target":null,"native_type_button_selector":null,"wait_ms":1500,"expected_result":"expected change","confidence":0.9,"requires_confirmation":false}
 Rules:
-- Execute code_blocks in exact ascending order! NEVER send a password before running `sudo su` first (check VM_SCREEN_OCR: only send password if OCR shows `[sudo] password` or `Password:`).
+- LabPilot already scrolled and read the entire instructions page from top to bottom.
+- If a needed button, menu item, or field is off-screen inside the VM (e.g. further down a browser page or wizard), use `scroll_guest` with `delta_y: 450` (down) or `-450` (up) at `norm_x: 0.5, norm_y: 0.5` to inspect the rest of the VM screen!
+- Execute code_blocks in exact ascending order! NEVER send a password before running `sudo su` first (only send password if OCR shows `[sudo] password` or `Password:`).
 - If VM_SCREEN_OCR already shows `root@` or `#`, skip `sudo su` and password and run the next unexecuted code_block.
 - Always include `native_type_button_selector` from code_blocks when available.
 - Switch VM via select_vm before running another VM's commands.
@@ -43,6 +45,7 @@ STRICT RULES:
 - If a command in `code_blocks` has a `native_type_button_selector`, prefer setting `action: "type_guest"`, `native_type_button_selector` to that selector, and `text` to the exact command text (with `press_enter: true` if it needs Enter).
 - If an instruction requires switching to another VM (e.g., `Linux01`, `WinSecVM`, `KaliLinux`) and `active_vm` does not match, return `action: "select_vm"` with `vm_name` BEFORE running commands for that VM.
 - For GUI clicks inside the VM screenshot, output normalized coordinates `norm_x` and `norm_y` in [0.0, 1.0] relative to the cropped VM screenshot (0,0 = top-left of VM, 1,1 = bottom-right of VM).
+- If a required button, wizard option, dialog control, or form field is NOT visible in the current VM screenshot (e.g., further down a browser page or settings window), return `action: "scroll_guest"` with `delta_y: 450` (scroll down) or `delta_y: -450` (scroll up) at `norm_x: 0.5, norm_y: 0.5` so you inspect the ENTIRE screen before acting!
 - When filling an instruction textbox (`fill_instruction_input`), NEVER fabricate values — read the exact observed value (such as IPv4 address or hostname) from the live VM screenshot/OCR, or run a discovery command (like `hostname -I` or `ipconfig`) first if it is not yet visible.
 - NEVER click `navigate_next` if `check_your_work.has_verify_button` is true and any requirement is still unchecked (`passed < total`). Complete the missing requirements first, then return `action: "click_verify"` to evaluate them!
 - Only return `action: "navigate_next"` when ALL instructions AND all `check_your_work` items on this page are verified complete (and `has_next_page` is true).
@@ -372,9 +375,9 @@ class AiProviderManager:
                 "active_vm": req.active_vm,
                 "vms": req.available_vms,
                 "check_your_work": req.check_your_work,
-                "code_blocks": req.code_blocks[:12],
-                "textboxes": req.text_inputs[:5],
-                "recent": [h.model_dump() for h in req.recent_history[-5:]],
+                "code_blocks": req.code_blocks[:25],
+                "textboxes": req.text_inputs[:8],
+                "recent": [h.model_dump() for h in req.recent_history[-6:]],
             }
             return (
                 "STATE:\n"
