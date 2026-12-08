@@ -22,10 +22,11 @@ COMPACT_LOCAL_SYSTEM_PROMPT = """You are LabPilot automating a Cengage/Skillable
 Choose ONE exact next action as valid JSON only:
 {"action":"click_guest|double_click_guest|type_guest|key_combo_guest|select_vm|fill_instruction_input|click_dom|click_verify|navigate_next|wait|done_page|pause_for_user","reasoning":"short reason","target":"target name","machine":"vm name","norm_x":0.5,"norm_y":0.5,"text":null,"press_enter":true,"keys":[],"vm_name":null,"dom_selector":null,"semantic_target":null,"native_type_button_selector":null,"wait_ms":1500,"expected_result":"expected change","confidence":0.9,"requires_confirmation":false}
 Rules:
-- Check VM OCR first. If already root@ (#), skip sudo su and password.
-- Prefer native_type_button_selector from code_blocks when available.
+- Execute code_blocks in exact ascending order! NEVER send a password before running `sudo su` first (check VM_SCREEN_OCR: only send password if OCR shows `[sudo] password` or `Password:`).
+- If VM_SCREEN_OCR already shows `root@` or `#`, skip `sudo su` and password and run the next unexecuted code_block.
+- Always include `native_type_button_selector` from code_blocks when available.
 - Switch VM via select_vm before running another VM's commands.
-- Never fabricate textbox values; read from OCR or run hostname -I / ipconfig first.
+- Never fabricate textbox values; read from OCR or run `hostname -I` / `ipconfig` first.
 - Never navigate_next while check_your_work has passed < total; call click_verify first.
 - Set requires_confirmation=true for End Lab or destructive actions."""
 
@@ -465,11 +466,25 @@ class AiProviderManager:
 
         elif self.provider == "local_vision_http":
             # Fast optimization for local CPU/iGPU Ollama: when RapidOCR already captured a pure text terminal
-            # (Kali/Linux/PowerShell), skip heavy image token encoding so Ollama answers in ~3-6s instead of 90s!
+            # (Kali/Linux/PowerShell), skip heavy image token encoding so Ollama answers in ~3-6s instead of 40-90s!
             ocr_l = ocr_text.lower()
             is_text_terminal = bool(ocr_text.strip()) and any(
-                k in ocr_l for k in ("@kali", "labuser@", "root@", "last login:", "powershell", "c:\\users\\", "~]$", "~#")
-            ) and not any(k in ocr_l for k in ("wazuh", "dashboard", "chrome", "firefox", "edge", "deploy new agent"))
+                k in ocr_l
+                for k in (
+                    "@kali",
+                    "kali gnu/linux",
+                    "labuser@",
+                    "root@",
+                    "last login:",
+                    "you have new mail",
+                    "absolutely no warranty",
+                    "[sudo] password",
+                    "powershell",
+                    "c:\\users\\",
+                    "~]$",
+                    "~#",
+                )
+            ) and not any(k in ocr_l for k in ("deploy new agent", "agents management", "https://", "http://", "google chrome"))
 
             send_image = cropped_image_b64 if (cropped_image_b64 and not is_text_terminal) else None
             is_chat = self.local_vision_url.rstrip("/").endswith("/api/chat")
@@ -499,7 +514,9 @@ class AiProviderManager:
                 if send_image:
                     payload["images"] = [send_image]
 
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            # Local CPU/iGPU Ollama always gets at least 120s timeout so a 20s UI default never triggers ReadTimeout
+            ollama_timeout = max(120.0, self.timeout_seconds)
+            async with httpx.AsyncClient(timeout=ollama_timeout) as client:
                 resp = await client.post(self.local_vision_url, json=payload)
             if resp.status_code != 200:
                 raise RuntimeError(f"Local Ollama HTTP {resp.status_code}: {redact_text(resp.text[:300])}")

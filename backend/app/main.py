@@ -277,7 +277,8 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
         try:
             decision = await ai_manager.decide_next_action(req, cropped_b64, ocr_text)
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=redact_text(str(exc))) from exc
+            err_msg = str(exc) or type(exc).__name__
+            raise HTTPException(status_code=502, detail=f"{type(exc).__name__}: {redact_text(err_msg)}") from exc
 
         await session_manager.record_progress(
             "agent_decision",
