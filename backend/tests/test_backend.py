@@ -484,10 +484,11 @@ def test_hybrid_agent_sequence_sudo_password_root_and_schema_repair(
     assert r2 is not None
     assert r2.text == "Passw0rd!"
 
-    # Step 3: Once `root@kali #` is visible, MUST skip sudo su & Passw0rd! and run systemctl restart!
+    # Step 3: Once `root@kali #` appears BELOW an older `[sudo] password` line,
+    # MUST recognize it is ALREADY root (NOT still prompting!) and run systemctl restart!
     r3 = ai_mgr._decide_hybrid_deterministic_step(
         AgentNextActionRequest(active_vm="KaliLinux", code_blocks=base_blocks),
-        "(root@kali)-[/home/labuser] #",
+        "(labuser@kali)-[~] $ sudo su\n[sudo] password for labuser:\n(root@kali)-[/home/labuser]\n#",
     )
     assert r3 is not None
     assert r3.text == "systemctl restart wazuh-dashboard"

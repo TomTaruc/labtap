@@ -449,15 +449,22 @@ class AiProviderManager:
             )
         ) and not any(k in full_ocr_lower for k in ("deploy new agent", "agents management", "google chrome"))
 
-        awaiting_sudo_pwd = (
-            "[sudo] password" in tail_lower
-            or "password for " in tail_lower
-            or bool(re.search(r"password\s*:\s*$", tail_lower))
-        )
-        is_already_root = (
-            not awaiting_sudo_pwd
-            and ("root@" in tail_lower or bool(re.search(r"(?:^|\n)[^\n]*#\s*$", tail_lower)))
-        )
+        # Determine whether the VERY LAST prompt is `[sudo] password` vs an active `root@` / `#` shell!
+        # NEVER treat an old `[sudo] password` line above a newer `(root@kali) #` prompt as still prompting!
+        last_pwd_idx = -1
+        last_root_idx = -1
+        last_user_prompt_idx = -1
+        for i, ln in enumerate(ocr_lines):
+            ll = ln.lower()
+            if "[sudo] password" in ll or "password for " in ll or re.search(r"password\s*:\s*$", ll):
+                last_pwd_idx = i
+            if "root@" in ll or re.search(r"(?:^|\s)#\s*$", ll):
+                last_root_idx = i
+            if "labuser@" in ll or "student@" in ll or re.search(r"(?:^|\s)\$\s*$", ll):
+                last_user_prompt_idx = i
+
+        awaiting_sudo_pwd = last_pwd_idx != -1 and last_pwd_idx > last_root_idx and last_pwd_idx > last_user_prompt_idx
+        is_already_root = last_root_idx != -1 and last_root_idx > last_pwd_idx and last_root_idx >= last_user_prompt_idx
 
         # Collect already-executed commands from recent history
         executed_texts: set[str] = set()
